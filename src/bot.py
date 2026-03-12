@@ -57,8 +57,8 @@ class Bot:
             logger.warning("[Bot] Daily loss limit active — skipping signal evaluation.")
             return
 
-        # SignalEngine.evaluate_all is synchronous (pure computation)
-        signals = self.signal_engine.evaluate_all(markets)
+        # evaluate_all is async (fetches BTC spot price for confidence enrichment)
+        signals = await self.signal_engine.evaluate_all(markets)
 
         if not signals:
             logger.info("[Bot] No actionable signals this cycle.")
