@@ -4,32 +4,35 @@ signals.py
 Evaluates candidate markets (from scanner.py) and generates trade signals.
 
 Strategy — follow the favored side in high-liquidity markets:
-  Take the top markets by liquidity (>= $5,000) and signal the clearly
-  favored outcome. A market at 0.70/0.30 is telling you something: the
-  crowd thinks NO is 70% likely. We follow that conviction rather than
-  fighting it.
-
-  - yes_price < 0.45  → BUY NO   (NO is the favored outcome)
-  - yes_price > 0.55  → BUY YES  (YES is the favored outcome)
+  - yes_price < 0.45  → BUY NO   (crowd expects NO)
+  - yes_price > 0.55  → BUY YES  (crowd expects YES)
   - 0.45–0.55         → skip     (too close to call)
+  Edge = distance of favored price from 0.5; top _TOP_N returned.
 
-  Edge = distance of the favored outcome price from 0.5.
-  Signals are sorted by edge descending; only the top _TOP_N are returned.
+Price validation (applied after signal generation):
+  For crypto/gold markets that reference a specific price target, we
+  fetch live spot prices and check whether the current price confirms
+  or contradicts the signal direction.
 
-BTC confidence enrichment (applied after initial signal generation):
-  For BTC/Bitcoin markets that reference a specific dollar target, we
-  compare that target to the live BTC spot price:
-    - target is >15% away from spot  → confidence: HIGH
-      (the crowd is pricing a large move; direction is likely correct)
-    - target is <5% away from spot   → confidence: LOW
-      (spot is near the target; outcome is uncertain)
-    - otherwise                      → confidence: MEDIUM
+  Confidence levels:
+    CONFLICT — signal direction contradicts where price currently sits
+               (e.g. market says NO to "XRP above $1.60" but XRP=$2.31)
+               These are the most interesting: potential mispricing.
+    HIGH     — signal confirmed by large margin (spot >15% from target)
+    MEDIUM   — signal confirmed but margin is moderate (5–15%)
+    LOW      — target is very close to spot (<5%) — uncertain outcome
+
+  price_vs_target field:
+    (current_spot - target) / target  — positive = spot is above target
 
 Filters applied (in order):
   1. Time filter  — resolves in 3–30 days
-  2. Liquidity    — >= $5,000  (configurable via SIGNAL_MIN_LIQUIDITY)
-  3. Price bounds — yes_price in (0.05, 0.95); ignore near-resolved markets
-  4. Direction    — yes_price outside [0.45, 0.55] (dead zone skipped)
+  2. Liquidity    — >= $5,000
+  3. Price bounds — yes_price in (0.05, 0.95)
+  4. Sports       — excludes sports markets
+  5. Direction    — yes_price outside dead zone [0.45, 0.55]
+
+Output sort: CONFLICT → HIGH → MEDIUM → LOW, then by edge within tier.
 
 Entry point: SignalEngine.evaluate_all(markets) -> list[Signal]
 """
@@ -52,40 +55,54 @@ from loguru import logger
 
 class SignalType(str, Enum):
     YES = "YES"
-    NO = "NO"
+    NO  = "NO"
 
 
 class Confidence(str, Enum):
-    HIGH   = "HIGH"    # target >15% from spot — direction very likely correct
-    MEDIUM = "MEDIUM"  # default; no special price context
-    LOW    = "LOW"     # target <5% from spot — outcome is a coin-flip near boundary
+    CONFLICT = "CONFLICT"  # signal direction contradicts live price — investigate
+    HIGH     = "HIGH"      # confirmed, spot far from target (>15%)
+    MEDIUM   = "MEDIUM"    # confirmed, moderate distance (5–15%)
+    LOW      = "LOW"       # confirmed, but very close to target (<5%)
+
+    @property
+    def sort_key(self) -> int:
+        return {"CONFLICT": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}[self.value]
 
 
 @dataclass
 class Signal:
-    market_id: str
-    question: str
-    signal_type: SignalType    # which outcome to buy
-    yes_price: float           # raw yes_price from market data
-    no_price: float            # 1 - yes_price
-    market_price: float        # price of the signalled outcome
-    edge: float                # distance of favored price from 0.5 (always positive)
-    recommended_size: float    # USDC
-    reason: str                # human-readable explanation
-    confidence: Confidence = field(default=Confidence.MEDIUM)
-    confidence_reason: str = field(default="")
+    market_id:        str
+    question:         str
+    signal_type:      SignalType
+    yes_price:        float
+    no_price:         float
+    market_price:     float          # price of the signalled outcome
+    edge:             float          # distance of favored price from 0.5
+    recommended_size: float          # USDC
+    reason:           str
+    confidence:       Confidence     = field(default=Confidence.MEDIUM)
+    confidence_reason: str           = field(default="")
+    price_vs_target:  Optional[float] = field(default=None)  # (spot-target)/target
 
     def pretty(self) -> str:
         bar = "█" * int(self.market_price * 20)
-        conf_tag = f"[{self.confidence.value}]"
-        conf_note = f"  Conf   : {conf_tag} {self.confidence_reason}\n" if self.confidence_reason else f"  Conf   : {conf_tag}\n"
+        pvt = (
+            f"  Spot   : {self.price_vs_target:+.1%} vs target\n"
+            if self.price_vs_target is not None else ""
+        )
+        conf_note = (
+            f"  Conf   : [{self.confidence.value}] {self.confidence_reason}\n"
+            if self.confidence_reason else
+            f"  Conf   : [{self.confidence.value}]\n"
+        )
         return (
-            f"\n{'─' * 68}\n"
+            f"\n{'─' * 72}\n"
             f"  BUY {self.signal_type.value:<3}  |  ${self.recommended_size:.0f} USDC  "
             f"|  YES {self.yes_price:.3f}  /  NO {self.no_price:.3f}\n"
-            f"  Market : {self.question[:64]}\n"
+            f"  Market : {self.question[:68]}\n"
             f"  Price  : {self.market_price:.3f}  [{bar:<20}]\n"
             f"  Edge   : {self.edge:+.4f}  (distance from 0.500)\n"
+            f"{pvt}"
             f"{conf_note}"
             f"  Reason : {self.reason}\n"
             f"  ID     : {self.market_id}"
@@ -106,19 +123,33 @@ _DEAD_ZONE_HI  = 0.55
 _TOP_N         = int(os.getenv("SIGNAL_TOP_N", 20))
 _FLAT_SIZE     = float(os.getenv("SIGNAL_SIZE", 5.0))
 
-# BTC confidence thresholds
-_BTC_HIGH_THRESHOLD = 0.15   # target is >15% away from spot → HIGH
-_BTC_LOW_THRESHOLD  = 0.05   # target is  <5% away from spot → LOW
+_HIGH_THRESHOLD = 0.15   # spot >15% from target → HIGH
+_LOW_THRESHOLD  = 0.05   # spot <5% from target  → LOW
 
-# Sports market exclusion — keywords that identify markets we have no edge on
-_SPORTS_KEYWORDS = re.compile(
+# Sports exclusion
+_SPORTS_RE = re.compile(
     r"\bvs\.?\s|\bUFC\b|\bNBA\b|\bNFL\b|\bMLB\b|\bNHL\b"
     r"|\bmatch\b|\bgame\b|\bO/U\b|\bsets?\b",
     re.IGNORECASE,
 )
 
-# Regex: capture dollar amounts like $62,000 or $62000 or $62k (case-insensitive)
-_DOLLAR_RE = re.compile(r"\$\s*([\d,]+(?:\.\d+)?)\s*k?\b", re.IGNORECASE)
+# Dollar amount parser: $62,000 / $62000 / $84k / $1.5k
+_DOLLAR_RE = re.compile(r"\$\s*([\d,]+(?:\.\d+)?)\s*(k)?\b", re.IGNORECASE)
+
+# Asset detection: question keyword → pricer asset name
+_ASSET_PATTERNS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"\bBTC\b|Bitcoin",          re.IGNORECASE), "bitcoin"),
+    (re.compile(r"\bETH\b|Ethereum",         re.IGNORECASE), "ethereum"),
+    (re.compile(r"\bXRP\b",                  re.IGNORECASE), "ripple"),
+    (re.compile(r"\bHYPE\b|Hyperliquid",     re.IGNORECASE), "hyperliquid"),
+    (re.compile(r"\bSOL\b|Solana",           re.IGNORECASE), "solana"),
+    (re.compile(r"\bGold\b|\bGC\b",          re.IGNORECASE), "gold"),
+    (re.compile(r"\bCrude Oil\b|\bWTI\b|\bCL\b", re.IGNORECASE), "crude_oil"),
+]
+
+# Question-direction keywords
+_UPWARD_RE   = re.compile(r"\babove\b|\bexceed\b|\bhigher\b|\breach\b|\bhit high\b|\bover\b", re.IGNORECASE)
+_DOWNWARD_RE = re.compile(r"\bbelow\b|\bdip\b|\bdrop\b|\bhit low\b|\bunder\b|\blow\b",       re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -163,105 +194,170 @@ class SignalEngine:
 
     @staticmethod
     def _check_sports(question: str) -> str | None:
-        m = _SPORTS_KEYWORDS.search(question)
+        m = _SPORTS_RE.search(question)
         if m:
             return f"sports market excluded (matched {m.group()!r})"
         return None
 
     # ------------------------------------------------------------------
-    # Direction logic
+    # Direction
     # ------------------------------------------------------------------
 
-    def _direction(
-        self, yes_price: float
-    ) -> tuple[SignalType, float, float, str] | None:
+    def _direction(self, yes_price: float) -> tuple[SignalType, float, float, str] | None:
         no_price = round(1.0 - yes_price, 6)
-
         if yes_price < _DEAD_ZONE_LO:
             edge = round(no_price - 0.5, 4)
-            reason = (
+            return (
+                SignalType.NO, no_price, edge,
                 f"NO is favored at {no_price:.3f} "
-                f"(yes_price={yes_price:.3f} implies crowd expects NO) — buying NO"
+                f"(yes_price={yes_price:.3f} → crowd expects NO) — buying NO",
             )
-            return SignalType.NO, no_price, edge, reason
-
         if yes_price > _DEAD_ZONE_HI:
             edge = round(yes_price - 0.5, 4)
-            reason = (
-                f"YES is favored at {yes_price:.3f} "
-                f"(crowd conviction for YES) — buying YES"
+            return (
+                SignalType.YES, yes_price, edge,
+                f"YES is favored at {yes_price:.3f} (crowd conviction for YES) — buying YES",
             )
-            return SignalType.YES, yes_price, edge, reason
-
         return None
 
     # ------------------------------------------------------------------
-    # BTC confidence enrichment
+    # Price enrichment helpers
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _is_btc_market(question: str) -> bool:
-        return bool(re.search(r"\bBTC\b|Bitcoin", question, re.IGNORECASE))
+    def _detect_asset(question: str) -> Optional[str]:
+        """Return the pricer asset name if the question references a known asset."""
+        for pattern, asset in _ASSET_PATTERNS:
+            if pattern.search(question):
+                return asset
+        return None
 
     @staticmethod
-    def _parse_target_price(question: str) -> Optional[float]:
+    def _parse_target(question: str) -> Optional[float]:
         """
-        Extract the first dollar amount from a market question.
-        Handles: $62,000  $62000  $62k  $1.5k  $84,000
-        Returns None if no dollar amount is found.
+        Extract the first dollar amount from the question.
+        Handles: $62,000  $62000  $84k  $1.5k
         """
-        match = _DOLLAR_RE.search(question)
-        if not match:
+        m = _DOLLAR_RE.search(question)
+        if not m:
             return None
-        raw = match.group(1).replace(",", "")
+        raw   = m.group(1).replace(",", "")
         value = float(raw)
-        # Handle shorthand like "$84k"
-        if question[match.end()-1:match.end()].lower() == "k" or \
-           question[match.start():match.end()].lower().endswith("k"):
-            if value < 10_000:   # $84k not $84,000k
-                value *= 1_000
+        if m.group(2) and m.group(2).lower() == "k" and value < 10_000:
+            value *= 1_000
         return value
 
     @staticmethod
-    def _btc_confidence(
-        target: float, spot: float
-    ) -> tuple[Confidence, str]:
-        """Return (Confidence, reason_string) based on distance from spot."""
-        if spot <= 0:
-            return Confidence.MEDIUM, "could not determine spot price"
-        pct_away = abs(target - spot) / spot
-        direction = "above" if target > spot else "below"
-        if pct_away > _BTC_HIGH_THRESHOLD:
-            return (
-                Confidence.HIGH,
-                f"target ${target:,.0f} is {pct_away:.1%} {direction} spot "
-                f"${spot:,.0f} — large move required, direction likely correct",
-            )
-        if pct_away < _BTC_LOW_THRESHOLD:
-            return (
-                Confidence.LOW,
-                f"target ${target:,.0f} is only {pct_away:.1%} {direction} spot "
-                f"${spot:,.0f} — too close to call",
-            )
-        return (
-            Confidence.MEDIUM,
-            f"target ${target:,.0f} is {pct_away:.1%} {direction} spot ${spot:,.0f}",
-        )
+    def _question_direction(question: str) -> Optional[str]:
+        """
+        Return "above" if YES means price > target,
+               "below" if YES means price < target,
+               None if indeterminate.
+        """
+        is_up   = bool(_UPWARD_RE.search(question))
+        is_down = bool(_DOWNWARD_RE.search(question))
+        if is_up and not is_down:
+            return "above"
+        if is_down and not is_up:
+            return "below"
+        return None
 
-    def _enrich_btc_confidence(
-        self, signals: list[Signal], btc_spot: Optional[float]
+    @staticmethod
+    def _compute_confidence(
+        signal_type: SignalType,
+        q_direction: str,          # "above" or "below"
+        spot:        float,
+        target:      float,
+        asset:       str,
+    ) -> tuple[Confidence, float, str]:
+        """
+        Returns (Confidence, price_vs_target, reason).
+
+        Confirmation logic:
+          YES + "above" → confirmed if spot > target
+          YES + "below" → confirmed if spot < target
+          NO  + "above" → confirmed if spot < target  (price hasn't reached it)
+          NO  + "below" → confirmed if spot > target  (price hasn't dipped)
+        """
+        pvt = (spot - target) / target  # signed percentage
+
+        # Is the signal confirmed by where spot sits right now?
+        if q_direction == "above":
+            spot_side_yes = spot > target   # True = price already above target
+        else:  # "below"
+            spot_side_yes = spot < target   # True = price already below target
+
+        if signal_type == SignalType.YES:
+            confirmed = spot_side_yes
+        else:  # NO
+            confirmed = not spot_side_yes
+
+        pct_away = abs(pvt)
+        spot_str = f"${spot:,.2f}" if spot < 1_000 else f"${spot:,.0f}"
+        tgt_str  = f"${target:,.2f}" if target < 1_000 else f"${target:,.0f}"
+        pos      = "above" if spot > target else "below"
+
+        if not confirmed:
+            reason = (
+                f"{asset} spot {spot_str} is {pos} target {tgt_str} "
+                f"({pvt:+.1%}) — contradicts {signal_type.value} signal"
+            )
+            return Confidence.CONFLICT, pvt, reason
+
+        # Confirmed — grade by distance
+        if pct_away > _HIGH_THRESHOLD:
+            conf = Confidence.HIGH
+            note = "large move required, direction confirmed"
+        elif pct_away < _LOW_THRESHOLD:
+            conf = Confidence.LOW
+            note = "very close to target — uncertain"
+        else:
+            conf = Confidence.MEDIUM
+            note = "direction confirmed"
+
+        reason = (
+            f"{asset} spot {spot_str} is {pct_away:.1%} {pos} target {tgt_str} — {note}"
+        )
+        return conf, pvt, reason
+
+    # ------------------------------------------------------------------
+    # Enrichment pass
+    # ------------------------------------------------------------------
+
+    def _enrich_signals(
+        self, signals: list[Signal], spot_prices: dict[str, Optional[float]]
     ) -> None:
-        """Mutate BTC-related signals in-place with confidence scores."""
-        if btc_spot is None:
-            return
+        """Mutate signals in-place with confidence and price_vs_target."""
         for s in signals:
-            if not self._is_btc_market(s.question):
+            asset = self._detect_asset(s.question)
+            if asset is None:
                 continue
-            target = self._parse_target_price(s.question)
+            spot = spot_prices.get(asset)
+            if spot is None:
+                s.confidence_reason = f"{asset} spot price unavailable"
+                continue
+
+            target = self._parse_target(s.question)
             if target is None:
-                s.confidence_reason = f"BTC market — no price target parsed; spot ${btc_spot:,.0f}"
+                s.confidence_reason = (
+                    f"{asset} spot {spot:,.2f} — no price target found in question"
+                )
                 continue
-            s.confidence, s.confidence_reason = self._btc_confidence(target, btc_spot)
+
+            q_dir = self._question_direction(s.question)
+            if q_dir is None:
+                s.confidence_reason = (
+                    f"{asset} spot {spot:,.2f}, target {target:,.2f} "
+                    f"— question direction indeterminate"
+                )
+                continue
+
+            conf, pvt, reason = self._compute_confidence(
+                s.signal_type, q_dir, spot, target, asset
+            )
+            s.confidence       = conf
+            s.price_vs_target  = round(pvt, 4)
+            s.confidence_reason = reason
 
     # ------------------------------------------------------------------
     # Public interface
@@ -286,7 +382,7 @@ class SignalEngine:
         if result is None:
             logger.debug(
                 f"[{market.get('market_id')}] skip — "
-                f"yes_price {yes_price:.3f} in dead zone [{_DEAD_ZONE_LO}, {_DEAD_ZONE_HI}]"
+                f"yes_price {yes_price:.3f} in dead zone"
             )
             return None
 
@@ -304,43 +400,53 @@ class SignalEngine:
         )
 
     async def evaluate_all(
-        self, markets: list[dict], fetch_btc: bool = True
+        self, markets: list[dict], fetch_prices: bool = True
     ) -> list[Signal]:
         """
-        Evaluate all markets, enrich BTC signals with live confidence scores,
-        sort by edge descending, return top _TOP_N signals.
-
-        fetch_btc=False skips the CoinGecko call (useful in tests / offline runs).
+        Evaluate all markets, enrich with live spot prices, sort by
+        confidence tier then edge. Returns top _TOP_N signals.
         """
         signals: list[Signal] = []
         for market in markets:
             try:
-                signal = self.evaluate(market)
-                if signal:
-                    signals.append(signal)
+                s = self.evaluate(market)
+                if s:
+                    signals.append(s)
             except Exception as exc:
-                logger.warning(
-                    f"Signal error for market {market.get('market_id')}: {exc}"
-                )
+                logger.warning(f"Signal error for {market.get('market_id')}: {exc}")
 
+        # Take top candidates by edge before fetching prices (avoid N+1)
         signals.sort(key=lambda s: s.edge, reverse=True)
         top = signals[:_TOP_N]
 
-        # Enrich BTC signals with live spot price
-        btc_spot: Optional[float] = None
-        if fetch_btc and any(self._is_btc_market(s.question) for s in top):
-            try:
-                from .pricer import get_btc_price
-                btc_spot = await get_btc_price()
-                logger.info(f"[SignalEngine] BTC spot: ${btc_spot:,.2f}")
-            except Exception as exc:
-                logger.warning(f"[SignalEngine] BTC price fetch failed: {exc}")
+        if fetch_prices:
+            # Discover which assets are needed for this top slice
+            needed: set[str] = set()
+            for s in top:
+                asset = self._detect_asset(s.question)
+                if asset:
+                    needed.add(asset)
 
-        self._enrich_btc_confidence(top, btc_spot)
+            if needed:
+                from .pricer import fetch_spot_prices
+                try:
+                    spot_prices = await fetch_spot_prices(needed)
+                    for asset, price in spot_prices.items():
+                        if price is not None:
+                            logger.info(f"[pricer] {asset:12s} = ${price:,.4f}")
+                except Exception as exc:
+                    logger.warning(f"[SignalEngine] price fetch failed: {exc}")
+                    spot_prices = {}
+                self._enrich_signals(top, spot_prices)
 
+        # Re-sort: CONFLICT first, then HIGH, MEDIUM, LOW; edge within tier
+        top.sort(key=lambda s: (s.confidence.sort_key, -s.edge))
+
+        conflict_n = sum(1 for s in top if s.confidence == Confidence.CONFLICT)
+        high_n     = sum(1 for s in top if s.confidence == Confidence.HIGH)
         logger.info(
-            f"SignalEngine: {len(markets)} markets evaluated → "
-            f"{len(signals)} signals → returning top {len(top)}"
+            f"SignalEngine: {len(markets)} markets → {len(signals)} signals "
+            f"→ top {len(top)} | CONFLICT={conflict_n} HIGH={high_n}"
         )
         return top
 
@@ -349,9 +455,9 @@ class SignalEngine:
         if not signals:
             logger.info("No signals this cycle.")
             return
-        print(f"\n{'═' * 68}")
-        print(f"  {len(signals)} SIGNAL(S) — sorted by edge (top {_TOP_N} shown)")
-        print(f"{'═' * 68}")
+        print(f"\n{'═' * 72}")
+        print(f"  {len(signals)} SIGNAL(S) — CONFLICT first, then HIGH → MEDIUM → LOW")
+        print(f"{'═' * 72}")
         for s in signals:
             print(s.pretty())
-        print(f"\n{'═' * 68}\n")
+        print(f"\n{'═' * 72}\n")
