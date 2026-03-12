@@ -2,29 +2,44 @@
 bot.py
 
 Main entry point and orchestrator for the Polymarket trading bot.
-Responsible for:
-  - Loading config from .env
-  - Wiring MarketScanner → SignalEngine → PaperTrader (or live trader)
-  - Running the async event loop
-  - Graceful shutdown on SIGINT / SIGTERM
+
+Modes:
+  OBSERVE (default) — runs the full pipeline every CYCLE_INTERVAL_MINUTES,
+    logs signals to logs/signal_history.jsonl, prints a cycle summary.
+    No trades are placed.
+
+  PAPER  (PAPER_TRADE=true) — same pipeline but also executes signals
+    through PaperTrader. Enable when ready to simulate trades.
+
+Scheduler:
+  - Runs cycle 1 immediately on startup
+  - Waits CYCLE_INTERVAL_MINUTES (default 30) between cycles
+  - Graceful shutdown on SIGINT / SIGTERM: finishes the current cycle,
+    then exits cleanly
 
 Usage:
     python -m src.bot
-    # or
-    python src/bot.py
 """
 
 import asyncio
+import json
 import os
 import signal
 import sys
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
 
+import aiofiles
 from dotenv import load_dotenv
 from loguru import logger
 
 from .paper_trade import PaperTrader
 from .scanner import MarketScanner
-from .signals import SignalEngine
+from .signals import Confidence, Signal, SignalEngine
+
+_SIGNAL_HISTORY = Path("logs/signal_history.jsonl")
+_CYCLE_INTERVAL = int(os.getenv("CYCLE_INTERVAL_MINUTES", 30))
 
 
 def configure_logging() -> None:
@@ -36,79 +51,155 @@ def configure_logging() -> None:
         level=log_level,
         rotation="10 MB",
         retention="7 days",
-        enqueue=True,       # safe for async contexts
+        enqueue=True,
     )
 
 
+# ---------------------------------------------------------------------------
+# Signal history log
+# ---------------------------------------------------------------------------
+
+async def _append_signal_history(
+    cycle: int, timestamp: str, signals: list[Signal], market_count: int
+) -> None:
+    """Append one cycle's top signals to logs/signal_history.jsonl."""
+    _SIGNAL_HISTORY.parent.mkdir(exist_ok=True)
+    record = {
+        "cycle":        cycle,
+        "timestamp":    timestamp,
+        "market_count": market_count,
+        "signal_count": len(signals),
+        "signals": [
+            {
+                "market_id":       s.market_id,
+                "question":        s.question,
+                "signal_type":     s.signal_type.value,
+                "yes_price":       s.yes_price,
+                "no_price":        s.no_price,
+                "edge":            s.edge,
+                "confidence":      s.confidence.value,
+                "price_vs_target": s.price_vs_target,
+                "confidence_reason": s.confidence_reason,
+            }
+            for s in signals
+        ],
+    }
+    async with aiofiles.open(_SIGNAL_HISTORY, "a") as f:
+        await f.write(json.dumps(record) + "\n")
+
+
+# ---------------------------------------------------------------------------
+# Bot
+# ---------------------------------------------------------------------------
+
 class Bot:
     def __init__(self):
-        self.scanner = MarketScanner()
-        self.signal_engine = SignalEngine()   # synchronous — no await needed
-        self.paper_trader = PaperTrader()
-        self.is_paper = os.getenv("PAPER_TRADE", "true").lower() == "true"
-        self._stop_event = asyncio.Event()
+        self.scanner       = MarketScanner()
+        self.signal_engine = SignalEngine()
+        self.paper_trader  = PaperTrader()
+        self.observe_only  = os.getenv("PAPER_TRADE", "true").lower() != "true"
+        self._stop_event   = asyncio.Event()
+        self._cycle        = 0
 
     # ------------------------------------------------------------------
-    # Core pipeline — called by scanner each cycle
+    # One cycle: scan → signals → (optionally) trade → log → summary
     # ------------------------------------------------------------------
 
-    async def on_markets(self, markets: list[dict]) -> None:
-        if self.paper_trader.halted:
-            logger.warning("[Bot] Daily loss limit active — skipping signal evaluation.")
-            return
+    async def _run_cycle(self) -> None:
+        self._cycle += 1
+        cycle_start = datetime.now(timezone.utc)
+        ts = cycle_start.isoformat()
 
-        # evaluate_all is async (fetches BTC spot price for confidence enrichment)
-        signals = await self.signal_engine.evaluate_all(markets)
+        logger.info(f"[Bot] ── Cycle {self._cycle} starting ──")
 
-        if not signals:
-            logger.info("[Bot] No actionable signals this cycle.")
-            return
+        # 1. Scan markets
+        markets = await self.scanner.scan()
 
-        self.signal_engine.print_signals(signals[:5])  # show top 5 in console
+        # 2. Evaluate signals
+        signals = await self.signal_engine.evaluate_all(markets, fetch_prices=True)
 
+        # 3. Counters for summary line
+        n_high     = sum(1 for s in signals if s.confidence == Confidence.HIGH)
+        n_conflict = sum(1 for s in signals if s.confidence == Confidence.CONFLICT)
+
+        # 4. Persist signal history
+        await _append_signal_history(self._cycle, ts, signals, len(markets))
+
+        # 5. Optional: paper trade
         placed = 0
-        for sig in signals:
-            if self.paper_trader.halted:
-                logger.warning("[Bot] Loss limit hit mid-cycle — stopping executions.")
-                break
-            if self.is_paper:
-                ok = await self.paper_trader.execute(sig)
-                if ok:
+        if not self.observe_only and not self.paper_trader.halted:
+            for sig in signals:
+                if self.paper_trader.halted:
+                    break
+                if await self.paper_trader.execute(sig):
                     placed += 1
-            else:
-                # TODO: replace with live CLOB order execution
-                logger.warning("Live trading not yet implemented.")
 
-        logger.info(f"[Bot] Cycle complete — {placed}/{len(signals)} signals placed.")
-        self.paper_trader.print_portfolio()
+        # 6. Console summary line
+        trade_note = f" | {placed} placed" if not self.observe_only else " | observe only"
+        print(
+            f"\n  Cycle {self._cycle:>3} "
+            f"| {len(markets):>6,} markets "
+            f"| {len(signals):>3} signals "
+            f"| {n_high} HIGH "
+            f"| {n_conflict} CONFLICT"
+            f"{trade_note}"
+            f"  [{cycle_start.strftime('%H:%M UTC')}]"
+        )
+
+        # 7. Show CONFLICT signals prominently if any found
+        conflicts = [s for s in signals if s.confidence == Confidence.CONFLICT]
+        if conflicts:
+            print(f"\n  ◀ {len(conflicts)} CONFLICT signal(s) this cycle:")
+            for s in conflicts:
+                print(s.pretty())
+        elif signals:
+            # Show top 3 quietly
+            print(f"\n  Top signals:")
+            for s in signals[:3]:
+                pvt = f" | spot {s.price_vs_target:+.1%} vs target" if s.price_vs_target is not None else ""
+                print(
+                    f"    [{s.confidence.value:<8}] BUY {s.signal_type.value} "
+                    f"@ {s.market_price:.3f}{pvt} — {s.question[:60]}"
+                )
+        print()
 
     # ------------------------------------------------------------------
-    # Run loop
+    # Scheduler
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
-        mode = "PAPER" if self.is_paper else "LIVE"
-        logger.info(f"[Bot] Starting in {mode} mode.")
-
-        # Run scanner in a task so we can cancel it cleanly on shutdown
-        scanner_task = asyncio.create_task(
-            self.scanner.run(self.on_markets),
-            name="scanner",
+        mode = "OBSERVE" if self.observe_only else "PAPER TRADE"
+        logger.info(
+            f"[Bot] Starting in {mode} mode. "
+            f"Cycle interval: {_CYCLE_INTERVAL}m. "
+            f"Ctrl+C to stop."
         )
+        print(f"\n{'═'*64}")
+        print(f"  Polymarket Bot — {mode} mode")
+        print(f"  Cycle interval : {_CYCLE_INTERVAL} minutes")
+        print(f"  Signal history : {_SIGNAL_HISTORY}")
+        print(f"{'═'*64}\n")
 
-        # Wait until stop() is called (SIGINT / SIGTERM)
-        await self._stop_event.wait()
+        while not self._stop_event.is_set():
+            try:
+                await self._run_cycle()
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.error(f"[Bot] Cycle {self._cycle} error: {exc}")
 
-        logger.info("[Bot] Stop signal received — cancelling scanner...")
-        scanner_task.cancel()
-        try:
-            await scanner_task
-        except asyncio.CancelledError:
-            pass
+            # Wait for next cycle or stop signal, whichever comes first
+            try:
+                await asyncio.wait_for(
+                    self._stop_event.wait(),
+                    timeout=_CYCLE_INTERVAL * 60,
+                )
+            except asyncio.TimeoutError:
+                pass  # interval elapsed normally — run next cycle
 
-        # Print final portfolio before exit
-        self.paper_trader.print_portfolio()
-        logger.info("[Bot] Shutdown complete.")
+        await self.scanner.close()
+        logger.info(f"[Bot] Stopped after {self._cycle} cycle(s).")
+        print(f"\n  Bot stopped after {self._cycle} cycle(s). Signal history saved to {_SIGNAL_HISTORY}\n")
 
     def stop(self) -> None:
         logger.info("[Bot] Shutdown requested.")
