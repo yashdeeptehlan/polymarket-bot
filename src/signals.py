@@ -110,6 +110,13 @@ _FLAT_SIZE     = float(os.getenv("SIGNAL_SIZE", 5.0))
 _BTC_HIGH_THRESHOLD = 0.15   # target is >15% away from spot → HIGH
 _BTC_LOW_THRESHOLD  = 0.05   # target is  <5% away from spot → LOW
 
+# Sports market exclusion — keywords that identify markets we have no edge on
+_SPORTS_KEYWORDS = re.compile(
+    r"\bvs\.?\s|\bUFC\b|\bNBA\b|\bNFL\b|\bMLB\b|\bNHL\b"
+    r"|\bmatch\b|\bgame\b|\bO/U\b|\bsets?\b",
+    re.IGNORECASE,
+)
+
 # Regex: capture dollar amounts like $62,000 or $62000 or $62k (case-insensitive)
 _DOLLAR_RE = re.compile(r"\$\s*([\d,]+(?:\.\d+)?)\s*k?\b", re.IGNORECASE)
 
@@ -152,6 +159,13 @@ class SignalEngine:
             return "missing yes_price"
         if yes_price < _PRICE_MIN or yes_price > _PRICE_MAX:
             return f"yes_price {yes_price:.3f} outside ({_PRICE_MIN}, {_PRICE_MAX})"
+        return None
+
+    @staticmethod
+    def _check_sports(question: str) -> str | None:
+        m = _SPORTS_KEYWORDS.search(question)
+        if m:
+            return f"sports market excluded (matched {m.group()!r})"
         return None
 
     # ------------------------------------------------------------------
@@ -262,6 +276,7 @@ class SignalEngine:
             self._check_time(end_date),
             self._check_liquidity(liquidity),
             self._check_price_bounds(yes_price),
+            self._check_sports(market.get("question", "")),
         ):
             if rejection:
                 logger.debug(f"[{market.get('market_id')}] skip — {rejection}")

@@ -15,12 +15,14 @@ Entry point: MarketScanner.scan() -> list[dict]
 import asyncio
 import json
 import os
+from datetime import datetime, timezone
 
 import aiohttp
 from loguru import logger
 
 GAMMA_API_BASE = "https://gamma-api.polymarket.com"
 _PAGE_SIZE = 100
+_MIN_DAYS_OUT = int(os.getenv("SCANNER_MIN_DAYS_OUT", 5))
 
 
 class MarketScanner:
@@ -98,6 +100,17 @@ class MarketScanner:
             # Double-check status flags (belt-and-suspenders beyond query params)
             if not raw.get("active") or raw.get("closed"):
                 return None
+
+            # Exclude markets resolving in less than _MIN_DAYS_OUT days
+            end_date = raw.get("endDate", "")
+            if end_date:
+                try:
+                    end_dt = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
+                    days_left = (end_dt - datetime.now(timezone.utc)).total_seconds() / 86_400
+                    if days_left < _MIN_DAYS_OUT:
+                        return None
+                except ValueError:
+                    pass
 
             yes_price, no_price = self._parse_outcome_prices(
                 raw.get("outcomePrices", [])
