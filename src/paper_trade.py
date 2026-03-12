@@ -2,41 +2,206 @@
 paper_trade.py
 
 Simulates trade execution without real money.
-Responsible for:
-  - Maintaining an in-memory (and optionally file-persisted) portfolio
-  - Recording simulated fills at signal price
-  - Tracking open positions, P&L, and trade history
-  - Logging results to logs/paper_trades.jsonl
 
-Entry point: PaperTrader.execute(signal: Signal) -> None
+P&L model (shares-based):
+  When you buy YES at price p with size s USDC, you receive s/p shares.
+  If the market resolves YES (outcome_price=1.0), each share pays $1.
+  profit = (outcome_price - entry_price) * size / entry_price
+
+Daily loss limit:
+  If session_pnl drops below -$10, trading is halted for the session.
+
+Entry point: PaperTrader.execute(signal) -> bool
 """
 
-import asyncio
+from __future__ import annotations
+
 import json
 import os
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 import aiofiles
 from loguru import logger
 
-from .signals import Signal
+from .signals import Signal, SignalType
+
+
+# ---------------------------------------------------------------------------
+# Types
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Position:
+    market_id: str
+    question: str
+    signal_type: str        # "YES" or "NO"
+    entry_price: float      # price paid per share
+    size_usdc: float        # USDC spent
+    shares: float           # size_usdc / entry_price
+    opened_at: str          # ISO timestamp
+
+
+@dataclass
+class ClosedTrade:
+    market_id: str
+    question: str
+    signal_type: str
+    entry_price: float
+    exit_price: float
+    size_usdc: float
+    shares: float
+    pnl: float
+    opened_at: str
+    closed_at: str
+
+
+# ---------------------------------------------------------------------------
+# Trader
+# ---------------------------------------------------------------------------
+
+_STARTING_BALANCE = 100.0
+_DAILY_LOSS_LIMIT = -10.0
 
 
 class PaperTrader:
     def __init__(self):
-        self.balance = float(os.getenv("MAX_POSITION_SIZE", 100)) * 10  # starting USDC
-        self.positions: dict[str, dict] = {}  # market_id -> position
+        self.balance: float = float(os.getenv("PAPER_BALANCE", _STARTING_BALANCE))
+        self.positions: dict[str, Position] = {}   # market_id -> Position
+        self.closed_trades: list[ClosedTrade] = []
+        self.session_pnl: float = 0.0              # realized P&L this session
         self.trade_log_path = Path("logs/paper_trades.jsonl")
         self.trade_log_path.parent.mkdir(exist_ok=True)
 
-    async def execute(self, signal: Signal) -> None:
-        """Simulate placing an order for the given signal."""
-        raise NotImplementedError
+    # ------------------------------------------------------------------
+    # Guards
+    # ------------------------------------------------------------------
 
-    async def close_position(self, market_id: str, settlement_price: float) -> None:
-        """Settle a position at the given price and log the realized P&L."""
-        raise NotImplementedError
+    @property
+    def halted(self) -> bool:
+        """True when the daily loss limit has been breached."""
+        return self.session_pnl <= _DAILY_LOSS_LIMIT
+
+    def _can_trade(self, signal: Signal) -> str | None:
+        """Return a rejection reason string, or None if OK to trade."""
+        if self.halted:
+            return f"daily loss limit reached (session P&L ${self.session_pnl:.2f})"
+        if signal.market_id in self.positions:
+            return "already have an open position in this market"
+        if signal.recommended_size > self.balance:
+            return f"insufficient balance (${self.balance:.2f} < ${signal.recommended_size:.2f})"
+        return None
+
+    # ------------------------------------------------------------------
+    # Execute
+    # ------------------------------------------------------------------
+
+    async def execute(self, signal: Signal) -> bool:
+        """
+        Simulate buying the signalled outcome at market_price.
+        Returns True if the trade was placed, False if rejected.
+        """
+        rejection = self._can_trade(signal)
+        if rejection:
+            logger.debug(f"[{signal.market_id}] trade skipped — {rejection}")
+            return False
+
+        size = signal.recommended_size
+        entry_price = signal.market_price
+        shares = round(size / entry_price, 6)
+        now = datetime.now(timezone.utc).isoformat()
+
+        position = Position(
+            market_id=signal.market_id,
+            question=signal.question,
+            signal_type=signal.signal_type.value,
+            entry_price=entry_price,
+            size_usdc=size,
+            shares=shares,
+            opened_at=now,
+        )
+        self.positions[signal.market_id] = position
+        self.balance -= size
+
+        logger.info(
+            f"[PAPER] OPEN  BUY {signal.signal_type.value:<3} "
+            f"| ${size:.2f} @ {entry_price:.3f} "
+            f"| {shares:.4f} shares "
+            f"| {signal.question[:50]}"
+        )
+
+        await self._log_trade({
+            "event": "open",
+            **asdict(position),
+        })
+        return True
+
+    # ------------------------------------------------------------------
+    # Close
+    # ------------------------------------------------------------------
+
+    async def close_position(self, market_id: str, outcome_price: float) -> float | None:
+        """
+        Settle a position at outcome_price (0.0 = lost, 1.0 = won, or anywhere between).
+        Returns realized P&L, or None if the market_id isn't open.
+
+        P&L formula:
+            profit = (outcome_price - entry_price) * size / entry_price
+                   = (outcome_price - entry_price) * shares
+        """
+        position = self.positions.pop(market_id, None)
+        if position is None:
+            logger.warning(f"close_position called for unknown market_id={market_id}")
+            return None
+
+        pnl = round(
+            (outcome_price - position.entry_price) * position.shares, 4
+        )
+        now = datetime.now(timezone.utc).isoformat()
+
+        # Return the original USDC stake plus profit (stake is already deducted)
+        self.balance += position.size_usdc + pnl
+        self.session_pnl += pnl
+
+        closed = ClosedTrade(
+            market_id=position.market_id,
+            question=position.question,
+            signal_type=position.signal_type,
+            entry_price=position.entry_price,
+            exit_price=outcome_price,
+            size_usdc=position.size_usdc,
+            shares=position.shares,
+            pnl=pnl,
+            opened_at=position.opened_at,
+            closed_at=now,
+        )
+        self.closed_trades.append(closed)
+
+        emoji = "+" if pnl >= 0 else ""
+        logger.info(
+            f"[PAPER] CLOSE BUY {position.signal_type:<3} "
+            f"| exit {outcome_price:.3f} "
+            f"| P&L {emoji}${pnl:.4f} "
+            f"| session {'+' if self.session_pnl >= 0 else ''}${self.session_pnl:.4f} "
+            f"| {position.question[:45]}"
+        )
+
+        if self.halted:
+            logger.warning(
+                f"[PAPER] Daily loss limit hit — trading halted "
+                f"(session P&L ${self.session_pnl:.2f})"
+            )
+
+        await self._log_trade({
+            "event": "close",
+            **asdict(closed),
+        })
+        return pnl
+
+    # ------------------------------------------------------------------
+    # Logging
+    # ------------------------------------------------------------------
 
     async def _log_trade(self, record: dict) -> None:
         """Append a trade record to the JSONL log file."""
@@ -44,10 +209,41 @@ class PaperTrader:
         async with aiofiles.open(self.trade_log_path, "a") as f:
             await f.write(json.dumps(record) + "\n")
 
+    # ------------------------------------------------------------------
+    # Reporting
+    # ------------------------------------------------------------------
+
+    def print_portfolio(self) -> None:
+        """Pretty-print open positions and session summary to console."""
+        total_open_value = sum(p.size_usdc for p in self.positions.values())
+        realized = sum(t.pnl for t in self.closed_trades)
+
+        print(f"\n{'═' * 64}")
+        print(f"  PAPER PORTFOLIO  —  {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
+        print(f"{'═' * 64}")
+        print(f"  Balance       : ${self.balance:>8.2f}  (starting ${_STARTING_BALANCE:.2f})")
+        print(f"  Open value    : ${total_open_value:>8.2f}  ({len(self.positions)} position(s))")
+        print(f"  Realized P&L  : ${realized:>+8.4f}")
+        print(f"  Session P&L   : ${self.session_pnl:>+8.4f}")
+        print(f"  Trades closed : {len(self.closed_trades)}")
+        print(f"  Loss limit    : {'HALTED' if self.halted else 'OK'}")
+
+        if self.positions:
+            print(f"\n  {'MARKET':<50} {'SIDE':<4} {'ENTRY':>6} {'SIZE':>6}")
+            print(f"  {'─' * 50} {'─' * 4} {'─' * 6} {'─' * 6}")
+            for p in self.positions.values():
+                print(
+                    f"  {p.question[:50]:<50} {p.signal_type:<4} "
+                    f"{p.entry_price:>6.3f} ${p.size_usdc:>5.2f}"
+                )
+        print(f"{'═' * 64}\n")
+
     def summary(self) -> dict:
-        """Return a snapshot of current balance and open positions."""
+        """Return a compact snapshot (used by bot.py each cycle)."""
         return {
             "balance_usdc": round(self.balance, 2),
             "open_positions": len(self.positions),
-            "positions": self.positions,
+            "session_pnl": round(self.session_pnl, 4),
+            "closed_trades": len(self.closed_trades),
+            "halted": self.halted,
         }

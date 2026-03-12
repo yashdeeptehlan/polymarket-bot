@@ -4,7 +4,7 @@ bot.py
 Main entry point and orchestrator for the Polymarket trading bot.
 Responsible for:
   - Loading config from .env
-  - Wiring together MarketScanner → SignalEngine → PaperTrader (or live trader)
+  - Wiring MarketScanner → SignalEngine → PaperTrader (or live trader)
   - Running the async event loop
   - Graceful shutdown on SIGINT / SIGTERM
 
@@ -18,53 +18,108 @@ import asyncio
 import os
 import signal
 import sys
-from loguru import logger
-from dotenv import load_dotenv
 
+from dotenv import load_dotenv
+from loguru import logger
+
+from .paper_trade import PaperTrader
 from .scanner import MarketScanner
 from .signals import SignalEngine
-from .paper_trade import PaperTrader
 
 
-def configure_logging():
+def configure_logging() -> None:
     log_level = os.getenv("LOG_LEVEL", "INFO")
     logger.remove()
-    logger.add(sys.stderr, level=log_level)
-    logger.add("logs/bot.log", level=log_level, rotation="10 MB", retention="7 days")
+    logger.add(sys.stderr, level=log_level, colorize=True)
+    logger.add(
+        "logs/bot.log",
+        level=log_level,
+        rotation="10 MB",
+        retention="7 days",
+        enqueue=True,       # safe for async contexts
+    )
 
 
 class Bot:
     def __init__(self):
         self.scanner = MarketScanner()
-        self.signal_engine = SignalEngine()
+        self.signal_engine = SignalEngine()   # synchronous — no await needed
         self.paper_trader = PaperTrader()
         self.is_paper = os.getenv("PAPER_TRADE", "true").lower() == "true"
-        self._running = True
+        self._stop_event = asyncio.Event()
+
+    # ------------------------------------------------------------------
+    # Core pipeline — called by scanner each cycle
+    # ------------------------------------------------------------------
 
     async def on_markets(self, markets: list[dict]) -> None:
-        """Called by the scanner each cycle with a fresh list of candidate markets."""
-        signals = await self.signal_engine.evaluate_all(markets)
-        for signal in signals:
+        if self.paper_trader.halted:
+            logger.warning("[Bot] Daily loss limit active — skipping signal evaluation.")
+            return
+
+        # SignalEngine.evaluate_all is synchronous (pure computation)
+        signals = self.signal_engine.evaluate_all(markets)
+
+        if not signals:
+            logger.info("[Bot] No actionable signals this cycle.")
+            return
+
+        self.signal_engine.print_signals(signals[:5])  # show top 5 in console
+
+        placed = 0
+        for sig in signals:
+            if self.paper_trader.halted:
+                logger.warning("[Bot] Loss limit hit mid-cycle — stopping executions.")
+                break
             if self.is_paper:
-                await self.paper_trader.execute(signal)
+                ok = await self.paper_trader.execute(sig)
+                if ok:
+                    placed += 1
             else:
-                # TODO: replace with live order execution
+                # TODO: replace with live CLOB order execution
                 logger.warning("Live trading not yet implemented.")
 
-        if self.is_paper:
-            logger.info(f"Portfolio: {self.paper_trader.summary()}")
+        logger.info(f"[Bot] Cycle complete — {placed}/{len(signals)} signals placed.")
+        self.paper_trader.print_portfolio()
+
+    # ------------------------------------------------------------------
+    # Run loop
+    # ------------------------------------------------------------------
 
     async def run(self) -> None:
         mode = "PAPER" if self.is_paper else "LIVE"
-        logger.info(f"Bot starting in {mode} mode")
-        await self.scanner.run(self.on_markets)
+        logger.info(f"[Bot] Starting in {mode} mode.")
+
+        # Run scanner in a task so we can cancel it cleanly on shutdown
+        scanner_task = asyncio.create_task(
+            self.scanner.run(self.on_markets),
+            name="scanner",
+        )
+
+        # Wait until stop() is called (SIGINT / SIGTERM)
+        await self._stop_event.wait()
+
+        logger.info("[Bot] Stop signal received — cancelling scanner...")
+        scanner_task.cancel()
+        try:
+            await scanner_task
+        except asyncio.CancelledError:
+            pass
+
+        # Print final portfolio before exit
+        self.paper_trader.print_portfolio()
+        logger.info("[Bot] Shutdown complete.")
 
     def stop(self) -> None:
-        logger.info("Shutting down bot...")
-        self._running = False
+        logger.info("[Bot] Shutdown requested.")
+        self._stop_event.set()
 
 
-async def main():
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+async def main() -> None:
     load_dotenv()
     configure_logging()
 
