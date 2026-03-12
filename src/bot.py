@@ -125,12 +125,20 @@ class Bot:
         # 4. Persist signal history
         await _append_signal_history(self._cycle, ts, signals, len(markets))
 
-        # 5. Optional: paper trade
+        # 5. Optional: paper trade — HIGH confidence only, max 3 per cycle,
+        #    skip markets already held
         placed = 0
         if not self.observe_only and not self.paper_trader.halted:
             for sig in signals:
+                if placed >= 3:
+                    break
                 if self.paper_trader.halted:
                     break
+                if sig.confidence != Confidence.HIGH:
+                    continue
+                if sig.market_id in self.paper_trader.positions:
+                    logger.debug(f"[Bot] Skipping {sig.market_id} — position already open")
+                    continue
                 if await self.paper_trader.execute(sig):
                     placed += 1
 
