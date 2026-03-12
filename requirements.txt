@@ -1,0 +1,20 @@
+# Async HTTP
+aiohttp>=3.9.0
+aiofiles>=23.2.1
+
+# Polymarket
+py-clob-client>=0.16.0     # Polymarket CLOB API client
+
+# Web3 / Wallet
+web3>=6.15.0
+
+# Env & Config
+python-dotenv>=1.0.0
+
+# Data
+pandas>=2.2.0
+numpy>=1.26.0
+
+# Utilities
+tenacity>=8.2.3            # Retry logic
+loguru>=0.7.2              # Structured logging
