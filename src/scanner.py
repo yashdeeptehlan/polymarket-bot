@@ -133,17 +133,15 @@ class MarketScanner:
     # Public interface
     # ------------------------------------------------------------------
 
-    async def scan(self) -> list[dict]:
-        """
-        Fetch all active markets from the Gamma API, apply liquidity filter,
-        and return a list of normalized market dicts.
-        """
+    async def _paginate(
+        self,
+        parse_fn,
+        label: str,
+    ) -> list[dict]:
+        """Generic paginator: fetch all pages, apply parse_fn, return results."""
         session = await self._session_get()
         results: list[dict] = []
         offset = 0
-
-        logger.debug("Starting market scan...")
-
         while True:
             try:
                 page = await self._fetch_page(session, offset)
@@ -158,22 +156,85 @@ class MarketScanner:
                 break
 
             for raw in page:
-                market = self._parse_market(raw)
+                market = parse_fn(raw)
                 if market:
                     results.append(market)
 
             logger.debug(
-                f"Page offset={offset}: {len(page)} fetched, "
+                f"[{label}] offset={offset}: {len(page)} fetched, "
                 f"{len(results)} passing filter so far"
             )
 
             if len(page) < _PAGE_SIZE:
-                break  # Last page
+                break
             offset += _PAGE_SIZE
 
+        return results
+
+    async def scan(self) -> list[dict]:
+        """
+        Fetch all active markets from the Gamma API, apply liquidity filter,
+        and return a list of normalized market dicts.
+        """
+        logger.debug("Starting market scan...")
+        results = await self._paginate(self._parse_market, "scan")
         logger.info(
             f"Scan complete: {len(results)} markets with "
             f"liquidity >= ${self.min_liquidity:,.0f}"
+        )
+        return results
+
+    async def scan_stale(self, days_back: int = 7) -> list[dict]:
+        """
+        Fetch active markets whose end_date is between `days_back` days ago
+        and now — markets that should have resolved but are still trading.
+        Returns the same normalized dict format as scan().
+        """
+        now = datetime.now(timezone.utc)
+        window_start = now.timestamp() - days_back * 86_400
+
+        def _parse_stale(raw: dict) -> dict | None:
+            try:
+                liquidity = float(raw.get("liquidity") or 0)
+                if liquidity < self.min_liquidity:
+                    return None
+                if not raw.get("active") or raw.get("closed"):
+                    return None
+
+                end_date = raw.get("endDate", "")
+                if not end_date:
+                    return None
+                try:
+                    end_dt = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
+                except ValueError:
+                    return None
+
+                end_ts = end_dt.timestamp()
+                # Keep only markets in [now - days_back, now]
+                if end_ts > now.timestamp() or end_ts < window_start:
+                    return None
+
+                yes_price, no_price = self._parse_outcome_prices(
+                    raw.get("outcomePrices", [])
+                )
+                return {
+                    "market_id": str(raw["id"]),
+                    "question":  raw.get("question", ""),
+                    "yes_price": yes_price,
+                    "no_price":  no_price,
+                    "volume":    float(raw.get("volume") or 0),
+                    "liquidity": liquidity,
+                    "end_date":  end_date,
+                }
+            except (KeyError, TypeError, ValueError) as exc:
+                logger.warning(f"Skipping malformed market {raw.get('id')}: {exc}")
+                return None
+
+        logger.debug(f"Starting stale market scan (last {days_back} days)...")
+        results = await self._paginate(_parse_stale, "scan_stale")
+        logger.info(
+            f"Stale scan complete: {len(results)} markets expired in last "
+            f"{days_back}d with liquidity >= ${self.min_liquidity:,.0f}"
         )
         return results
 
