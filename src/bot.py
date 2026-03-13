@@ -189,18 +189,21 @@ class Bot:
         print(f"{'═'*64}\n")
 
         while not self._stop_event.is_set():
+            cycle_start_mono = asyncio.get_event_loop().time()
             try:
                 await self._run_cycle()
             except asyncio.CancelledError:
                 break
-            except Exception as exc:
-                logger.error(f"[Bot] Cycle {self._cycle} error: {exc}")
+            except Exception:
+                logger.exception(f"[Bot] Cycle {self._cycle} failed")
 
-            # Wait for next cycle or stop signal, whichever comes first
+            # Wait for remainder of interval so cycles fire every CYCLE_INTERVAL minutes
+            elapsed = asyncio.get_event_loop().time() - cycle_start_mono
+            remaining = max(0.0, _CYCLE_INTERVAL * 60 - elapsed)
             try:
                 await asyncio.wait_for(
                     self._stop_event.wait(),
-                    timeout=_CYCLE_INTERVAL * 60,
+                    timeout=remaining,
                 )
             except asyncio.TimeoutError:
                 pass  # interval elapsed normally — run next cycle

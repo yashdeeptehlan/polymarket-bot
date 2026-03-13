@@ -120,11 +120,18 @@ _PRICE_MIN     = 0.05
 _PRICE_MAX     = 0.95
 _DEAD_ZONE_LO  = 0.45
 _DEAD_ZONE_HI  = 0.55
-_TOP_N         = int(os.getenv("SIGNAL_TOP_N", 20))
+_TOP_N         = int(os.getenv("SIGNAL_TOP_N", 20))   # signals to return after all filters
+_POOL_SIZE     = int(os.getenv("SIGNAL_POOL_SIZE", 100))  # candidates fed into EV filter
 _FLAT_SIZE     = float(os.getenv("SIGNAL_SIZE", 5.0))
 
 _HIGH_THRESHOLD = 0.15   # spot >15% from target → HIGH
 _LOW_THRESHOLD  = 0.05   # spot <5% from target  → LOW
+
+# Minimum EV filter for high-priced NO positions
+# A NO at 0.95 only pays 5.3% if correct — not worth it without strong conviction.
+# Require HIGH confidence AND spot >25% away from target to pass.
+_EV_NO_MIN_PRICE = 0.85   # NO positions at or above this price are subject to the filter
+_EV_MIN_PVT      = 0.25   # spot must be >25% from target
 
 # Sports exclusion
 _SPORTS_RE = re.compile(
@@ -360,6 +367,30 @@ class SignalEngine:
             s.confidence_reason = reason
 
     # ------------------------------------------------------------------
+    # Minimum EV filter
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _passes_ev_filter(s: Signal) -> bool:
+        """
+        High-priced NO positions have tiny upside.
+        A NO at 0.95 only returns ~5% if correct — barely worth the risk.
+        Filter: NO at >= _EV_NO_MIN_PRICE requires confidence == HIGH
+                AND |price_vs_target| > _EV_MIN_PVT (spot clearly far from target).
+        YES signals and low-priced NOs are not subject to this filter.
+        """
+        if s.signal_type != SignalType.NO:
+            return True
+        if s.market_price < _EV_NO_MIN_PRICE:
+            return True
+        # Marginal NO: need HIGH confidence AND strong spot-vs-target separation
+        if s.confidence != Confidence.HIGH:
+            return False
+        if s.price_vs_target is None or abs(s.price_vs_target) < _EV_MIN_PVT:
+            return False
+        return True
+
+    # ------------------------------------------------------------------
     # Public interface
     # ------------------------------------------------------------------
 
@@ -415,9 +446,10 @@ class SignalEngine:
             except Exception as exc:
                 logger.warning(f"Signal error for {market.get('market_id')}: {exc}")
 
-        # Take top candidates by edge before fetching prices (avoid N+1)
+        # Take a wider pool by edge before enrichment so YES signals survive
+        # the EV filter (high-edge NO positions dominate a narrow top-N cut)
         signals.sort(key=lambda s: s.edge, reverse=True)
-        top = signals[:_TOP_N]
+        top = signals[:_POOL_SIZE]
 
         if fetch_prices:
             # Discover which assets are needed for this top slice
@@ -439,14 +471,21 @@ class SignalEngine:
                     spot_prices = {}
                 self._enrich_signals(top, spot_prices)
 
+        # Apply minimum EV filter (after enrichment so confidence is set)
+        pre_ev = len(top)
+        top = [s for s in top if self._passes_ev_filter(s)]
+        ev_dropped = pre_ev - len(top)
+
         # Re-sort: CONFLICT first, then HIGH, MEDIUM, LOW; edge within tier
         top.sort(key=lambda s: (s.confidence.sort_key, -s.edge))
+        top = top[:_TOP_N]
 
         conflict_n = sum(1 for s in top if s.confidence == Confidence.CONFLICT)
         high_n     = sum(1 for s in top if s.confidence == Confidence.HIGH)
         logger.info(
             f"SignalEngine: {len(markets)} markets → {len(signals)} signals "
-            f"→ top {len(top)} | CONFLICT={conflict_n} HIGH={high_n}"
+            f"→ pool {_POOL_SIZE} → EV dropped {ev_dropped} → returning {len(top)}"
+            f" | CONFLICT={conflict_n} HIGH={high_n}"
         )
         return top
 

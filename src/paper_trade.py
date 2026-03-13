@@ -73,6 +73,47 @@ class PaperTrader:
         self.session_pnl: float = 0.0              # realized P&L this session
         self.trade_log_path = Path("logs/paper_trades.jsonl")
         self.trade_log_path.parent.mkdir(exist_ok=True)
+        self._load_positions()
+
+    def _load_positions(self) -> None:
+        """Replay trade log to restore open positions from a previous session."""
+        if not self.trade_log_path.exists():
+            return
+
+        opened: dict[str, dict] = {}
+        with self.trade_log_path.open() as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                mid = record.get("market_id")
+                ev  = record.get("event")
+                if ev == "open":
+                    opened[mid] = record
+                elif ev == "close":
+                    opened.pop(mid, None)
+
+        for mid, r in opened.items():
+            self.positions[mid] = Position(
+                market_id=r["market_id"],
+                question=r["question"],
+                signal_type=r["signal_type"],
+                entry_price=r["entry_price"],
+                size_usdc=r["size_usdc"],
+                shares=r["shares"],
+                opened_at=r["opened_at"],
+            )
+            self.balance -= r["size_usdc"]
+
+        if self.positions:
+            logger.info(
+                f"[PaperTrader] Restored {len(self.positions)} open position(s) "
+                f"from previous session. Balance: ${self.balance:.2f}"
+            )
 
     # ------------------------------------------------------------------
     # Guards

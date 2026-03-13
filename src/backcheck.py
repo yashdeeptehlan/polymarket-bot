@@ -4,9 +4,14 @@ backcheck.py
 Reviews all currently open paper-trade positions by:
   1. Reading logs/paper_trades.jsonl to find unclosed positions
   2. Fetching each market's current yes_price and end_date from the Gamma API
-  3. Computing unrealized P&L using the same shares-based formula as PaperTrader
-  4. Flagging markets whose end_date has passed as NEEDS REVIEW
-  5. Printing a formatted table to console
+  3. Computing P&L using the same shares-based formula as PaperTrader
+  4. Classifying positions into three buckets:
+       OPEN          — actively trading, price not near resolution
+       LIKELY RESOLVED — yes_price >= 0.99 (YES win / NO loss)
+                        or yes_price <= 0.01 (NO win / YES loss)
+                        or market already closed on Polymarket
+       NEEDS REVIEW  — end_date has passed but price not at extremes
+  5. Printing a formatted report split by bucket
   6. Saving the report to logs/portfolio_report.txt
 
 P&L formula (matches paper_trade.py):
@@ -31,11 +36,13 @@ from typing import Optional
 import aiohttp
 from loguru import logger
 
-_GAMMA_BASE       = "https://gamma-api.polymarket.com"
-_TRADE_LOG        = Path("logs/paper_trades.jsonl")
-_REPORT_PATH      = Path("logs/portfolio_report.txt")
-_TIMEOUT          = aiohttp.ClientTimeout(total=15)
-_CONCURRENCY      = 10   # max parallel market fetches
+_GAMMA_BASE            = "https://gamma-api.polymarket.com"
+_TRADE_LOG             = Path("logs/paper_trades.jsonl")
+_REPORT_PATH           = Path("logs/portfolio_report.txt")
+_TIMEOUT               = aiohttp.ClientTimeout(total=15)
+_CONCURRENCY           = 10    # max parallel market fetches
+_RESOLVED_YES_THRESH   = 0.99  # treat as resolved YES win/NO loss
+_RESOLVED_NO_THRESH    = 0.01  # treat as resolved NO win/YES loss
 
 
 # ---------------------------------------------------------------------------
@@ -45,6 +52,8 @@ _CONCURRENCY      = 10   # max parallel market fetches
 def load_open_positions(path: Path) -> list[dict]:
     """
     Replay the trade log: track every open, remove every close.
+    Duplicate open events for the same market_id are collapsed to the last one
+    (the duplicate guard in bot.py should prevent this, but handle defensively).
     Returns a list of open-position dicts from event=open records.
     """
     if not path.exists():
@@ -52,6 +61,7 @@ def load_open_positions(path: Path) -> list[dict]:
         return []
 
     opened: dict[str, dict] = {}
+    open_counts: dict[str, int] = {}
     with path.open() as f:
         for line in f:
             line = line.strip()
@@ -64,8 +74,17 @@ def load_open_positions(path: Path) -> list[dict]:
             mid = record.get("market_id")
             if record.get("event") == "open":
                 opened[mid] = record
+                open_counts[mid] = open_counts.get(mid, 0) + 1
             elif record.get("event") == "close":
                 opened.pop(mid, None)
+                open_counts.pop(mid, None)
+
+    dupes = {mid: n for mid, n in open_counts.items() if n > 1}
+    if dupes:
+        logger.warning(
+            f"{len(dupes)} market(s) have duplicate open events "
+            f"(duplicate guard missed): {list(dupes.keys())}"
+        )
 
     return list(opened.values())
 
@@ -115,13 +134,38 @@ async def fetch_all_markets(market_ids: list[str]) -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------------------
-# Step 3 — Enrich positions and compute unrealized P&L
+# Step 3 — Enrich positions and compute P&L
 # ---------------------------------------------------------------------------
+
+def _classify(signal_type: str, yes_price: Optional[float], market_closed: bool) -> str:
+    """
+    Returns a resolution label or empty string if still open.
+      "WIN"  — our outcome resolved in our favour
+      "LOSS" — our outcome resolved against us
+      "CLOSED" — market closed on Polymarket (price not at extreme)
+      ""     — still actively trading
+    """
+    if market_closed:
+        return "CLOSED"
+    if yes_price is None:
+        return ""
+    if signal_type == "YES":
+        if yes_price >= _RESOLVED_YES_THRESH:
+            return "WIN"
+        if yes_price <= _RESOLVED_NO_THRESH:
+            return "LOSS"
+    else:  # NO
+        if yes_price <= _RESOLVED_NO_THRESH:
+            return "WIN"
+        if yes_price >= _RESOLVED_YES_THRESH:
+            return "LOSS"
+    return ""
+
 
 def enrich_position(position: dict, market: dict) -> dict:
     """
-    Merge live market data into a position dict and compute unrealized P&L.
-    Returns an enriched dict ready for display.
+    Merge live market data into a position dict and compute P&L.
+    Adds 'resolution' field: WIN | LOSS | CLOSED | "" (open).
     """
     # Parse outcome prices — may be a JSON string or list
     raw_prices = market.get("outcomePrices", [])
@@ -134,47 +178,42 @@ def enrich_position(position: dict, market: dict) -> dict:
     yes_price = float(raw_prices[0]) if len(raw_prices) > 0 else None
     no_price  = float(raw_prices[1]) if len(raw_prices) > 1 else None
 
-    # Current price of the outcome we hold
-    signal_type = position["signal_type"]
-    if signal_type == "YES":
-        current_price = yes_price
-    else:
-        current_price = no_price
+    signal_type   = position["signal_type"]
+    market_closed = bool(market.get("closed"))
 
-    # Unrealized P&L
+    current_price = yes_price if signal_type == "YES" else no_price
+
     entry_price = position["entry_price"]
     shares      = position["shares"]
-    if current_price is not None:
-        unrealized_pnl = round((current_price - entry_price) * shares, 4)
-    else:
-        unrealized_pnl = None
+    pnl = round((current_price - entry_price) * shares, 4) if current_price is not None else None
 
-    # Days held
     opened_at = datetime.fromisoformat(position["opened_at"])
     now       = datetime.now(timezone.utc)
     days_held = round((now - opened_at).total_seconds() / 86_400, 2)
 
-    # End date & needs_review flag
-    end_date_raw = market.get("endDate", "")
-    needs_review = False
+    end_date_raw  = market.get("endDate", "")
+    past_end_date = False
     if end_date_raw:
         try:
             end_dt = datetime.fromisoformat(end_date_raw.replace("Z", "+00:00"))
-            needs_review = end_dt < now
+            past_end_date = end_dt < now
         except ValueError:
             pass
+
+    resolution = _classify(signal_type, yes_price, market_closed)
 
     return {
         **position,
         "current_yes_price": yes_price,
         "current_no_price":  no_price,
         "current_price":     current_price,
-        "unrealized_pnl":    unrealized_pnl,
+        "pnl":               pnl,
         "days_held":         days_held,
         "end_date":          end_date_raw,
-        "needs_review":      needs_review,
-        "active":            market.get("active", None),
-        "closed":            market.get("closed", None),
+        "past_end_date":     past_end_date,
+        "active":            market.get("active"),
+        "closed":            market_closed,
+        "resolution":        resolution,
     }
 
 
@@ -182,50 +221,88 @@ def enrich_position(position: dict, market: dict) -> dict:
 # Step 4 — Render report
 # ---------------------------------------------------------------------------
 
-def render_report(enriched: list[dict], generated_at: str) -> str:
-    """Build the full report string (console + file share the same text)."""
-    lines: list[str] = []
-    W = 110
+_HDR = (
+    f"  {'QUESTION':<46} {'SIDE':<4} {'ENTRY':>6} {'CURR':>6} "
+    f"{'P&L':>11} {'DAYS':>5} {'END DATE':<22} STATUS"
+)
+_SEP = f"  {'─'*46} {'─'*4} {'─'*6} {'─'*6} {'─'*11} {'─'*5} {'─'*22} {'─'*14}"
 
+
+def _row(p: dict, status_override: str = "") -> str:
+    pnl     = p["pnl"]
+    pnl_str = f"${pnl:>+9.4f}" if pnl is not None else "       N/A"
+    curr_str = f"{p['current_price']:.3f}" if p["current_price"] is not None else "  N/A"
+    status = status_override or ("⚠ PAST END DATE" if p["past_end_date"] else "open")
+    return (
+        f"  {p['question'][:46]:<46} {p['signal_type']:<4} "
+        f"{p['entry_price']:>6.3f} {curr_str:>6} "
+        f"{pnl_str:>11} {p['days_held']:>5.2f} "
+        f"{p['end_date'][:22]:<22} {status}"
+    )
+
+
+def render_report(enriched: list[dict], generated_at: str) -> str:
+    W = 116
+
+    open_pos      = [p for p in enriched if not p["resolution"] and not p["past_end_date"]]
+    past_end_open = [p for p in enriched if not p["resolution"] and p["past_end_date"]]
+    resolved      = [p for p in enriched if p["resolution"]]
+
+    # Sort each bucket by P&L descending
+    for bucket in (open_pos, past_end_open, resolved):
+        bucket.sort(key=lambda x: -(x["pnl"] or 0))
+
+    lines: list[str] = []
     lines.append("=" * W)
     lines.append(f"  PAPER TRADE BACKCHECK REPORT — generated {generated_at}")
     lines.append("=" * W)
-    lines.append(
-        f"  {'QUESTION':<46} {'SIDE':<4} {'ENTRY':>6} {'CURR':>6} "
-        f"{'UNRLZD P&L':>11} {'DAYS':>5} {'END DATE':<22} {'STATUS'}"
-    )
-    lines.append(f"  {'─'*46} {'─'*4} {'─'*6} {'─'*6} {'─'*11} {'─'*5} {'─'*22} {'─'*12}")
 
-    total_pnl = 0.0
-    for p in enriched:
-        pnl      = p["unrealized_pnl"]
-        pnl_str  = f"${pnl:>+9.4f}" if pnl is not None else "       N/A"
-        curr_str = f"{p['current_price']:.3f}" if p["current_price"] is not None else "  N/A"
+    # ── OPEN ──────────────────────────────────────────────────────────────
+    lines.append(f"\n  ── OPEN POSITIONS ({len(open_pos)}) " + "─" * (W - 24 - len(str(len(open_pos)))))
+    if open_pos:
+        lines.append(_HDR)
+        lines.append(_SEP)
+        for p in open_pos:
+            lines.append(_row(p))
+        unrealized = sum(p["pnl"] for p in open_pos if p["pnl"] is not None)
+        lines.append(f"\n  Unrealized P&L (open only): ${unrealized:+.4f}")
+    else:
+        lines.append("  (none)")
 
-        if p["needs_review"]:
-            status = "⚠ NEEDS REVIEW"
-        elif p.get("closed"):
-            status = "CLOSED"
-        elif not p.get("active"):
-            status = "INACTIVE"
-        else:
-            status = "open"
+    # ── PAST END DATE ──────────────────────────────────────────────────────
+    if past_end_open:
+        lines.append(f"\n  ── PAST END DATE — NEEDS REVIEW ({len(past_end_open)}) " + "─" * max(0, W - 40 - len(str(len(past_end_open)))))
+        lines.append(_HDR)
+        lines.append(_SEP)
+        for p in past_end_open:
+            lines.append(_row(p, "⚠ PAST END DATE"))
 
-        lines.append(
-            f"  {p['question'][:46]:<46} {p['signal_type']:<4} "
-            f"{p['entry_price']:>6.3f} {curr_str:>6} "
-            f"{pnl_str:>11} {p['days_held']:>5.2f} "
-            f"{p['end_date'][:22]:<22} {status}"
-        )
-        if pnl is not None:
-            total_pnl += pnl
+    # ── LIKELY RESOLVED ───────────────────────────────────────────────────
+    lines.append(f"\n  ── LIKELY RESOLVED / CLOSED ({len(resolved)}) " + "─" * max(0, W - 34 - len(str(len(resolved)))))
+    if resolved:
+        lines.append(_HDR)
+        lines.append(_SEP)
+        for p in resolved:
+            status = p["resolution"]
+            lines.append(_row(p, status))
+        realized = sum(p["pnl"] for p in resolved if p["pnl"] is not None)
+        lines.append(f"\n  Estimated realized P&L (resolved): ${realized:+.4f}")
+    else:
+        lines.append("  (none)")
 
-    lines.append("=" * W)
-    lines.append(f"  Open positions : {len(enriched)}")
-    lines.append(f"  Total unrealized P&L : ${total_pnl:+.4f}")
-    needs_review_count = sum(1 for p in enriched if p["needs_review"])
-    if needs_review_count:
-        lines.append(f"  ⚠  {needs_review_count} position(s) past end_date — manual review needed")
+    # ── SUMMARY ───────────────────────────────────────────────────────────
+    lines.append("\n" + "=" * W)
+    total = sum(p["pnl"] for p in enriched if p["pnl"] is not None)
+    open_pnl     = sum(p["pnl"] for p in open_pos      if p["pnl"] is not None)
+    resolved_pnl = sum(p["pnl"] for p in resolved       if p["pnl"] is not None)
+    past_pnl     = sum(p["pnl"] for p in past_end_open  if p["pnl"] is not None)
+    lines.append(f"  Positions tracked : {len(enriched)}  "
+                 f"(open: {len(open_pos)}  resolved: {len(resolved)}  needs-review: {len(past_end_open)})")
+    lines.append(f"  Open unrealized   : ${open_pnl:+.4f}")
+    if past_end_open:
+        lines.append(f"  Needs-review P&L  : ${past_pnl:+.4f}")
+    lines.append(f"  Est. realized     : ${resolved_pnl:+.4f}")
+    lines.append(f"  Combined total    : ${total:+.4f}")
     lines.append("=" * W)
 
     return "\n".join(lines)
@@ -261,9 +338,6 @@ async def main() -> None:
             logger.warning(f"No market data for {mid} — skipping.")
             continue
         enriched.append(enrich_position(p, market))
-
-    # Sort: needs_review first, then by unrealized P&L descending
-    enriched.sort(key=lambda x: (not x["needs_review"], -(x["unrealized_pnl"] or 0)))
 
     # 4. Render and output
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
