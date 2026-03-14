@@ -2,7 +2,7 @@
 
 ---
 
-## Latest Audit: 2026-03-14
+## Latest Audit: 2026-03-14 (updated with test coverage)
 
 ### Fixed This Session
 
@@ -21,6 +21,17 @@ All 9 RED critical bugs resolved:
 | 9 | `backcheck.py` | **Market state**: `market_closed` now includes `active=False`; failed fetches produce an ERROR placeholder row instead of silent drop |
 
 Also fixed in bot.py: replaced deprecated `asyncio.get_event_loop()` with `asyncio.get_running_loop()`.
+
+### Test Coverage Added (2026-03-14)
+
+74 pytest unit tests across 2 files, zero network calls (all mocked):
+
+| File | Count | Bugs covered |
+|------|-------|--------------|
+| `tests/test_signals.py` | 53 | #1 PAPER_TRADE flag, #3 (HIGH)/(LOW) parsing, #4 gold false-positives, #7 sports filter, #8 EV filter, #9 sort order |
+| `tests/test_scanner.py` | 21 | #2 deduplication, #5 balance restoration, #6 session P&L persistence |
+
+All 74 pass: `pytest tests/ -v`
 
 ---
 

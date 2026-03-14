@@ -95,6 +95,9 @@ python -m src.correlator
 
 # 7. Find stale/unresolved markets
 python -m src.resolver
+
+# 8. Run test suite (no network calls, all mocked)
+python -m pytest tests/ -v
 ```
 
 ## Configuration
