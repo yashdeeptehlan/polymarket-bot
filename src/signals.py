@@ -133,10 +133,19 @@ _LOW_THRESHOLD  = 0.05   # spot <5% from target  → LOW
 _EV_NO_MIN_PRICE = 0.85   # NO positions at or above this price are subject to the filter
 _EV_MIN_PVT      = 0.25   # spot must be >25% from target
 
-# Sports exclusion
+# Sports exclusion — matches question prefixes/keywords common to sports markets
 _SPORTS_RE = re.compile(
-    r"\bvs\.?\s|\bUFC\b|\bNBA\b|\bNFL\b|\bMLB\b|\bNHL\b"
-    r"|\bmatch\b|\bgame\b|\bO/U\b|\bsets?\b",
+    # Structural prefixes used by Polymarket sports market titles
+    r"(?:^|\b\d+H\s)Spread:\s|^Winner:\s|^Map\s\d+:\s|^Game\s\d+:\s"
+    r"|^Game\s+Handicap:\s|^Games\s+Total:\s"
+    # Head-to-head marker
+    r"|\bvs\.?\s"
+    # League/organisation abbreviations
+    r"|\bUFC\b|\bNBA\b|\bNFL\b|\bMLB\b|\bNHL\b|\bNCAAB\b|\bNCAAF\b"
+    # Generic sports vocabulary
+    r"|\bmatch\b|\bO/U\b|\bsets?\b|\bmoneyline\b|\bhandicap\b"
+    # "Will X win on YYYY-MM-DD?" — daily match result markets
+    r"|\bwin on \d{4}-\d{2}-\d{2}\b",
     re.IGNORECASE,
 )
 

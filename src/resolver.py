@@ -4,20 +4,14 @@ resolver.py
 Finds "stale" markets — markets whose end_date has already passed but are
 still active on Polymarket and trading at non-trivial prices.
 
-These represent mispricing opportunities: if resolution is imminent the fair
-value should be very close to 0 or 1, so any price between 0.15 and 0.85 is
-either a genuine delay in resolution or an actual edge.
-
-Logic:
-  1. Call scanner.scan_stale() to get markets with end_date in the last 7 days
-  2. Classify each market by yes_price:
-       yes_price > 0.85 → likely resolves YES  → BUY YES
-       yes_price < 0.15 → likely resolves NO   → BUY NO
-       0.15–0.85        → skip (genuinely uncertain, do not trade)
-  3. Compute expected_payout = (1.0 - market_price) / market_price
-     (the return-on-investment if the outcome resolves as expected)
-  4. Sort by days_overdue descending (oldest unresolved first)
-  5. Print a formatted table; save nothing to disk (read-only scan)
+Filters applied (in order):
+  1. yes_price >= 0.01 and <= 0.99  (skip fully-settled markets at 0/1)
+  2. Not a sports market             (same keyword filter as signals.py)
+  3. No DATE_MISMATCH                (question mentions a future date later
+                                     than end_date → check-in market, skip)
+  4. ROI > 5%                        (yes_price or no_price far enough from 1)
+  5. Liquidity > $1,000
+  6. yes_price outside [0.15, 0.85]  (must have clear directional signal)
 
 Usage:
     python -m src.resolver
@@ -28,17 +22,38 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Optional
 
 from loguru import logger
 
 from .scanner import MarketScanner
+from .signals import _SPORTS_RE
 
-# Thresholds for "likely resolved" classification
-_YES_THRESHOLD = 0.85   # yes_price above this → strongly favours YES
-_NO_THRESHOLD  = 0.15   # yes_price below this → strongly favours NO
+# Signal thresholds
+_YES_THRESHOLD   = 0.85    # yes_price above this → BUY YES
+_NO_THRESHOLD    = 0.15    # yes_price below this → BUY NO
+_SETTLED_THRESH  = 0.01    # skip if price < 0.01 or > 0.99 (fully settled)
+_MIN_ROI         = 0.05    # minimum (1 - price) / price
+_MIN_LIQUIDITY   = 1_000.0
+
+# Date parsing for mismatch detection
+_MONTH_NAMES = {
+    "january": 1, "february": 2, "march": 3, "april": 4,
+    "may": 5, "june": 6, "july": 7, "august": 8,
+    "september": 9, "october": 10, "november": 11, "december": 12,
+}
+# Matches "April 30", "March 2026", "April 30, 2026", etc.
+_DATE_RE = re.compile(
+    r"\b(january|february|march|april|may|june|july|august|"
+    r"september|october|november|december)\b"
+    r"(?:\s+(\d{1,2}))?"      # optional day
+    r"(?:,?\s+(\d{4}))?",     # optional year
+    re.IGNORECASE,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -51,32 +66,113 @@ class StaleSignal:
     question:        str
     yes_price:       float
     end_date:        str
-    days_overdue:    float   # how many days past end_date
-    suggested_side:  str     # "YES" or "NO"
-    market_price:    float   # price of the suggested side
-    expected_payout: float   # (1 - market_price) / market_price — ROI if correct
+    days_overdue:    float    # days past end_date
+    suggested_side:  str      # "YES" or "NO"
+    market_price:    float    # price of the suggested side
+    expected_payout: float    # (1 - market_price) / market_price — ROI if correct
     liquidity:       float
+
+
+# ---------------------------------------------------------------------------
+# Filter helpers
+# ---------------------------------------------------------------------------
+
+def _is_settled(yes_price: float) -> bool:
+    """True if the market is essentially fully settled (price at 0 or 1)."""
+    return yes_price < _SETTLED_THRESH or yes_price > (1.0 - _SETTLED_THRESH)
+
+
+def _is_sports(question: str) -> bool:
+    return bool(_SPORTS_RE.search(question))
+
+
+def _has_date_mismatch(question: str, end_dt: datetime, now: datetime) -> bool:
+    """
+    Returns True if the question mentions a date that is strictly AFTER
+    the market's end_date. This indicates an intermediate check-in market
+    (e.g. end_date is today but question says "by April 30").
+
+    Year inference: if no year is given, assume current year; if the inferred
+    month is before the current month, roll over to next year.
+    For day: if no day given, use the 28th as a conservative end-of-month proxy.
+    """
+    for m in _DATE_RE.finditer(question):
+        month_num = _MONTH_NAMES[m.group(1).lower()]
+        day       = int(m.group(2)) if m.group(2) else 28
+        if m.group(3):
+            year = int(m.group(3))
+        else:
+            year = now.year
+            if month_num < now.month:
+                year += 1  # mention must be next year
+        try:
+            day = min(day, 28)  # guard against Feb 30 etc.
+            mention_dt = datetime(year, month_num, day, tzinfo=timezone.utc)
+            if mention_dt > end_dt:
+                return True
+        except ValueError:
+            pass
+    return False
 
 
 # ---------------------------------------------------------------------------
 # Core logic
 # ---------------------------------------------------------------------------
 
-def find_stale_signals(markets: list[dict]) -> list[StaleSignal]:
+def find_stale_signals(markets: list[dict]) -> tuple[list[StaleSignal], dict]:
     """
-    Given a list of already-expired market dicts (from scan_stale),
-    return StaleSignal objects for markets with clear resolution direction.
-    Markets with yes_price between _NO_THRESHOLD and _YES_THRESHOLD are skipped.
+    Apply all filters and return (signals, skip_counts) where skip_counts
+    is a breakdown of how many markets were dropped at each stage.
     """
     now = datetime.now(timezone.utc)
     signals: list[StaleSignal] = []
+    skips = {
+        "settled":       0,
+        "sports":        0,
+        "date_mismatch": 0,
+        "low_roi":       0,
+        "low_liquidity": 0,
+        "uncertain":     0,
+    }
 
     for m in markets:
         yes_price = m.get("yes_price")
         if yes_price is None:
             continue
+        liquidity = m.get("liquidity", 0.0)
+        question  = m.get("question", "")
 
-        # Determine which side to signal
+        # 1. Skip fully settled (price at 0.000 or 1.000)
+        if _is_settled(yes_price):
+            skips["settled"] += 1
+            continue
+
+        # 2. Skip sports
+        if _is_sports(question):
+            skips["sports"] += 1
+            continue
+
+        # 3. Date mismatch — check-in market, not final resolution
+        end_date_raw = m.get("end_date", "")
+        end_dt: Optional[datetime] = None
+        days_overdue = 0.0
+        try:
+            end_dt = datetime.fromisoformat(end_date_raw.replace("Z", "+00:00"))
+            days_overdue = round((now - end_dt).total_seconds() / 86_400, 2)
+        except ValueError:
+            pass
+
+        if end_dt and _has_date_mismatch(question, end_dt, now):
+            skips["date_mismatch"] += 1
+            logger.debug(f"[resolver] DATE_MISMATCH skipped: {question[:60]}")
+            continue
+
+        # 4. Liquidity gate
+        if liquidity < _MIN_LIQUIDITY:
+            skips["low_liquidity"] += 1
+            continue
+
+        # 5. Direction — must be outside uncertain zone
         if yes_price > _YES_THRESHOLD:
             side         = "YES"
             market_price = yes_price
@@ -84,39 +180,41 @@ def find_stale_signals(markets: list[dict]) -> list[StaleSignal]:
             side         = "NO"
             market_price = round(1.0 - yes_price, 6)
         else:
-            continue  # genuinely uncertain — skip
+            skips["uncertain"] += 1
+            continue
 
-        # Days overdue
-        end_date_raw = m.get("end_date", "")
-        try:
-            end_dt = datetime.fromisoformat(end_date_raw.replace("Z", "+00:00"))
-            days_overdue = round((now - end_dt).total_seconds() / 86_400, 2)
-        except ValueError:
-            days_overdue = 0.0
-
+        # 6. ROI gate
         expected_payout = round((1.0 - market_price) / market_price, 4)
+        if expected_payout < _MIN_ROI:
+            skips["low_roi"] += 1
+            continue
 
         signals.append(StaleSignal(
             market_id=m["market_id"],
-            question=m["question"],
+            question=question,
             yes_price=yes_price,
             end_date=end_date_raw,
             days_overdue=days_overdue,
             suggested_side=side,
             market_price=market_price,
             expected_payout=expected_payout,
-            liquidity=m.get("liquidity", 0.0),
+            liquidity=liquidity,
         ))
 
     signals.sort(key=lambda s: s.days_overdue, reverse=True)
-    return signals
+    return signals, skips
 
 
 # ---------------------------------------------------------------------------
 # Display
 # ---------------------------------------------------------------------------
 
-def print_stale_report(signals: list[StaleSignal], days_back: int) -> None:
+def print_stale_report(
+    signals: list[StaleSignal],
+    skips: dict,
+    total_scanned: int,
+    days_back: int,
+) -> None:
     W = 114
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -124,9 +222,17 @@ def print_stale_report(signals: list[StaleSignal], days_back: int) -> None:
     print("=" * W)
     print(f"  STALE MARKET RESOLVER — {now_str}  (window: last {days_back} day(s))")
     print("=" * W)
+    print(
+        f"  Scanned {total_scanned} expired markets  |  "
+        f"settled={skips['settled']}  sports={skips['sports']}  "
+        f"date_mismatch={skips['date_mismatch']}  "
+        f"low_roi={skips['low_roi']}  low_liq={skips['low_liquidity']}  "
+        f"uncertain={skips['uncertain']}"
+    )
+    print("─" * W)
 
     if not signals:
-        print(f"  No stale signals found.")
+        print("  No stale signals passed all filters.")
         print("=" * W)
         return
 
@@ -152,9 +258,9 @@ def print_stale_report(signals: list[StaleSignal], days_back: int) -> None:
     no_count  = sum(1 for s in signals if s.suggested_side == "NO")
     avg_roi   = sum(s.expected_payout for s in signals) / len(signals)
     print(
-        f"  {len(signals)} stale signal(s)  |  "
+        f"  {len(signals)} signal(s) passed  |  "
         f"BUY YES: {yes_count}  BUY NO: {no_count}  |  "
-        f"Avg ROI if correct: {avg_roi:.1%}"
+        f"Avg ROI: {avg_roi:.1%}"
     )
     print("=" * W)
     print()
@@ -174,8 +280,8 @@ async def main(days_back: int = 7) -> list[StaleSignal]:
     finally:
         await scanner.close()
 
-    signals = find_stale_signals(markets)
-    print_stale_report(signals, days_back)
+    signals, skips = find_stale_signals(markets)
+    print_stale_report(signals, skips, len(markets), days_back)
     return signals
 
 
