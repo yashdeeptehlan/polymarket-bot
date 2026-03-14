@@ -50,7 +50,7 @@ export default function SignalsTable({ signals, loading }) {
                 </td>
                 <td className="question-cell" title={s.question}>
                   <a
-                    href={`https://polymarket.com/event/${s.market_id}`}
+                    href={`https://polymarket.com/search?q=${encodeURIComponent(s.question ?? '')}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="market-link"

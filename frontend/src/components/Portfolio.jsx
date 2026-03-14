@@ -128,7 +128,7 @@ export default function Portfolio({ portfolio }) {
                     </td>
                     <td className="question-cell" title={p.question}>
                       <a
-                        href={`https://polymarket.com/event/${p.market_id}`}
+                        href={`https://polymarket.com/search?q=${encodeURIComponent(p.question ?? '')}`}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="market-link"
