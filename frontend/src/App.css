@@ -288,6 +288,17 @@ tbody tr.conf-LOW      { border-left-color: #30363d; }
 
 /* ── Table cells ────────────────────────────────────────────────────────── */
 .question-cell { color: #c9d1d9; max-width: 400px; }
+
+.market-link {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.market-link:hover {
+  text-decoration: underline;
+  text-decoration-color: #484f58;
+  text-underline-offset: 2px;
+}
 .mono {
   font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', ui-monospace, monospace;
   font-size: 11px;

@@ -127,9 +127,16 @@ export default function Portfolio({ portfolio }) {
                       </span>
                     </td>
                     <td className="question-cell" title={p.question}>
-                      {p.question?.length > 62
-                        ? p.question.slice(0, 62) + '…'
-                        : p.question}
+                      <a
+                        href={`https://polymarket.com/event/${p.market_id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="market-link"
+                      >
+                        {p.question?.length > 62
+                          ? p.question.slice(0, 62) + '…'
+                          : p.question}
+                      </a>
                     </td>
                     <td className="mono">{p.entry_price?.toFixed(3)}</td>
                     <td className="mono">
