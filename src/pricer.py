@@ -10,7 +10,8 @@ Public functions:
     get_btc_price()                    — BTC/USD
     get_eth_price()                    — ETH/USD
     get_xrp_price()                    — XRP/USD
-    get_gold_price()                   — XAU/USD via metals.live (free, no key)
+    get_gold_price()                   — XAU/USD via Yahoo Finance GC=F
+    get_silver_price()                 — XAG/USD via Yahoo Finance SI=F
     get_crude_oil_price()              — not available; returns None
 
     fetch_spot_prices(assets)          — fetch only what's needed, returns
@@ -18,8 +19,9 @@ Public functions:
 
 ASSET NAME MAP (used as keys in fetch_spot_prices return value):
     "bitcoin", "ethereum", "ripple", "hyperliquid", "solana"
-    "gold"
-    "crude_oil"  → always None (no free unauthenticated source)
+    "gold"      — XAU/USD (Yahoo Finance GC=F futures)
+    "silver"    — XAG/USD (Yahoo Finance SI=F futures)
+    "crude_oil" → always None (no free unauthenticated source)
 """
 
 from __future__ import annotations
@@ -31,7 +33,8 @@ import aiohttp
 from loguru import logger
 
 _COINGECKO_URL  = "https://api.coingecko.com/api/v3/simple/price"
-_METALS_LIVE_URL = "https://api.metals.live/v1/spot/gold"
+_YAHOO_CHART    = "https://query1.finance.yahoo.com/v8/finance/chart/{}"
+_YAHOO_HEADERS  = {"User-Agent": "Mozilla/5.0"}
 _TIMEOUT        = aiohttp.ClientTimeout(total=10)
 
 # Map our internal asset names → CoinGecko coin ids
@@ -41,6 +44,12 @@ _COINGECKO_IDS: dict[str, str] = {
     "ripple":       "ripple",
     "hyperliquid":  "hyperliquid",
     "solana":       "solana",
+}
+
+# Map our internal commodity names → Yahoo Finance ticker symbols
+_YAHOO_SYMBOLS: dict[str, str] = {
+    "gold":   "GC=F",   # Gold futures (XAU/USD)
+    "silver": "SI=F",   # Silver futures (XAG/USD)
 }
 
 
@@ -79,31 +88,39 @@ async def get_crypto_price(coin_id: str) -> float:
     return result[coin_id]
 
 
-async def get_gold_price() -> Optional[float]:
+async def _get_yahoo_price(symbol: str, label: str) -> Optional[float]:
     """
-    Fetch XAU/USD spot price from metals.live (free, no API key).
-    Returns None on failure rather than raising.
+    Fetch the latest market price for a Yahoo Finance ticker symbol.
+    Uses the public chart API (no key required).
+    Returns None on any failure rather than raising.
     """
+    url = _YAHOO_CHART.format(symbol)
     try:
         async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
-            async with session.get(_METALS_LIVE_URL) as resp:
+            async with session.get(url, headers=_YAHOO_HEADERS) as resp:
                 resp.raise_for_status()
                 data = await resp.json()
-        # Response is a list of dicts: [{"gold": 2950.5, ...}]
-        if isinstance(data, list) and data:
-            price = float(data[0].get("gold") or data[0].get("price") or 0)
-        elif isinstance(data, dict):
-            price = float(data.get("gold") or data.get("price") or 0)
-        else:
-            price = 0.0
+        price = float(
+            data["chart"]["result"][0]["meta"]["regularMarketPrice"]
+        )
         if price > 0:
-            logger.debug(f"[pricer] gold = ${price:,.2f}")
+            logger.debug(f"[pricer] {label} ({symbol}) = ${price:,.4f}")
             return price
-        logger.warning(f"[pricer] metals.live returned unexpected shape: {data}")
+        logger.warning(f"[pricer] Yahoo {symbol} returned price={price}")
         return None
     except Exception as exc:
-        logger.warning(f"[pricer] gold price fetch failed: {exc}")
+        logger.warning(f"[pricer] {label} price fetch failed ({symbol}): {exc}")
         return None
+
+
+async def get_gold_price() -> Optional[float]:
+    """Fetch XAU/USD via Yahoo Finance GC=F (gold futures). Returns None on failure."""
+    return await _get_yahoo_price("GC=F", "gold")
+
+
+async def get_silver_price() -> Optional[float]:
+    """Fetch XAG/USD via Yahoo Finance SI=F (silver futures). Returns None on failure."""
+    return await _get_yahoo_price("SI=F", "silver")
 
 
 async def get_crude_oil_price() -> None:
@@ -132,23 +149,23 @@ async def fetch_spot_prices(assets: set[str]) -> dict[str, Optional[float]]:
     Fetch spot prices for a set of asset names.
     Returns dict[asset_name -> price | None].
 
-    Combines crypto into a single CoinGecko batch call; fetches gold and
-    crude_oil separately.
+    Combines crypto into a single CoinGecko batch call; fetches commodities
+    (gold, silver) concurrently via Yahoo Finance.
 
     Example:
-        prices = await fetch_spot_prices({"bitcoin", "ripple", "gold"})
-        # {"bitcoin": 70370.0, "ripple": 2.31, "gold": 2951.0}
+        prices = await fetch_spot_prices({"bitcoin", "ripple", "gold", "silver"})
+        # {"bitcoin": 72085.0, "ripple": 1.41, "gold": 5023.1, "silver": 80.64}
     """
     result: dict[str, Optional[float]] = {}
-    crypto_assets = [a for a in assets if a in _COINGECKO_IDS]
-    other_assets  = assets - set(crypto_assets)
+    crypto_assets    = [a for a in assets if a in _COINGECKO_IDS]
+    commodity_assets = [a for a in assets if a in _YAHOO_SYMBOLS]
+    other_assets     = assets - set(crypto_assets) - set(commodity_assets)
 
     # Batch-fetch all cryptos in one request
     if crypto_assets:
         coin_ids = [_COINGECKO_IDS[a] for a in crypto_assets]
         try:
             raw = await get_crypto_prices(coin_ids)
-            # Map back from coin_id → asset name
             id_to_asset = {v: k for k, v in _COINGECKO_IDS.items()}
             for cid, price in raw.items():
                 asset = id_to_asset.get(cid, cid)
@@ -158,18 +175,20 @@ async def fetch_spot_prices(assets: set[str]) -> dict[str, Optional[float]]:
             for a in crypto_assets:
                 result[a] = None
 
-    # Individual non-crypto assets
-    fetch_map = {
-        "gold":      get_gold_price,
-        "crude_oil": get_crude_oil_price,
-    }
-    other_tasks = {
-        a: asyncio.create_task(fetch_map[a]())
-        for a in other_assets if a in fetch_map
-    }
-    if other_tasks:
-        prices = await asyncio.gather(*other_tasks.values(), return_exceptions=True)
-        for asset, price in zip(other_tasks.keys(), prices):
+    # Commodities via Yahoo Finance (concurrent)
+    if commodity_assets:
+        commodity_tasks = {
+            a: asyncio.create_task(
+                _get_yahoo_price(_YAHOO_SYMBOLS[a], a)
+            )
+            for a in commodity_assets
+        }
+        prices = await asyncio.gather(*commodity_tasks.values(), return_exceptions=True)
+        for asset, price in zip(commodity_tasks.keys(), prices):
             result[asset] = price if not isinstance(price, Exception) else None
+
+    # crude_oil (always None — kept for interface compatibility)
+    if "crude_oil" in other_assets:
+        result["crude_oil"] = None
 
     return result

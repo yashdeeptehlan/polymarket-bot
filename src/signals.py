@@ -159,7 +159,8 @@ _ASSET_PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\bXRP\b",                  re.IGNORECASE), "ripple"),
     (re.compile(r"\bHYPE\b|Hyperliquid",     re.IGNORECASE), "hyperliquid"),
     (re.compile(r"\bSOL\b|Solana",           re.IGNORECASE), "solana"),
-    (re.compile(r"\bGold\b|\bGC\b",          re.IGNORECASE), "gold"),
+    (re.compile(r"\bGold\b|\bGC\b|\bXAU\b",      re.IGNORECASE), "gold"),
+    (re.compile(r"\bSilver\b|\bXAG\b",           re.IGNORECASE), "silver"),
     (re.compile(r"\bCrude Oil\b|\bWTI\b|\bCL\b", re.IGNORECASE), "crude_oil"),
 ]
 
