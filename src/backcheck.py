@@ -179,7 +179,8 @@ def enrich_position(position: dict, market: dict) -> dict:
     no_price  = float(raw_prices[1]) if len(raw_prices) > 1 else None
 
     signal_type   = position["signal_type"]
-    market_closed = bool(market.get("closed"))
+    # Market is considered closed if explicitly closed OR no longer active
+    market_closed = bool(market.get("closed")) or not bool(market.get("active", True))
 
     current_price = yes_price if signal_type == "YES" else no_price
 
@@ -246,7 +247,8 @@ def render_report(enriched: list[dict], generated_at: str) -> str:
 
     open_pos      = [p for p in enriched if not p["resolution"] and not p["past_end_date"]]
     past_end_open = [p for p in enriched if not p["resolution"] and p["past_end_date"]]
-    resolved      = [p for p in enriched if p["resolution"]]
+    errors        = [p for p in enriched if p["resolution"] == "ERROR"]
+    resolved      = [p for p in enriched if p["resolution"] and p["resolution"] != "ERROR"]
 
     # Sort each bucket by P&L descending
     for bucket in (open_pos, past_end_open, resolved):
@@ -290,6 +292,14 @@ def render_report(enriched: list[dict], generated_at: str) -> str:
     else:
         lines.append("  (none)")
 
+    # ── FETCH ERRORS ──────────────────────────────────────────────────────
+    if errors:
+        lines.append(f"\n  ── FETCH ERRORS ({len(errors)}) — market data unavailable " + "─" * max(0, W - 50 - len(str(len(errors)))))
+        lines.append(_HDR)
+        lines.append(_SEP)
+        for p in errors:
+            lines.append(_row(p, "⚠ FETCH ERROR"))
+
     # ── SUMMARY ───────────────────────────────────────────────────────────
     lines.append("\n" + "=" * W)
     total = sum(p["pnl"] for p in enriched if p["pnl"] is not None)
@@ -297,7 +307,8 @@ def render_report(enriched: list[dict], generated_at: str) -> str:
     resolved_pnl = sum(p["pnl"] for p in resolved       if p["pnl"] is not None)
     past_pnl     = sum(p["pnl"] for p in past_end_open  if p["pnl"] is not None)
     lines.append(f"  Positions tracked : {len(enriched)}  "
-                 f"(open: {len(open_pos)}  resolved: {len(resolved)}  needs-review: {len(past_end_open)})")
+                 f"(open: {len(open_pos)}  resolved: {len(resolved)}  "
+                 f"needs-review: {len(past_end_open)}  errors: {len(errors)})")
     lines.append(f"  Open unrealized   : ${open_pnl:+.4f}")
     if past_end_open:
         lines.append(f"  Needs-review P&L  : ${past_pnl:+.4f}")
@@ -329,13 +340,33 @@ async def main() -> None:
     markets = await fetch_all_markets(market_ids)
     logger.info(f"Successfully fetched {len(markets)}/{len(market_ids)} markets.")
 
-    # 3. Enrich positions
+    # 3. Enrich positions (never silently drop — show ERROR row if fetch failed)
     enriched: list[dict] = []
     for p in positions:
         mid = p["market_id"]
         market = markets.get(mid)
         if market is None:
-            logger.warning(f"No market data for {mid} — skipping.")
+            logger.warning(f"No market data for {mid} — showing ERROR row.")
+            try:
+                opened_at = datetime.fromisoformat(p["opened_at"])
+                days_held = round(
+                    (datetime.now(timezone.utc) - opened_at).total_seconds() / 86_400, 2
+                )
+            except (KeyError, ValueError):
+                days_held = 0.0
+            enriched.append({
+                **p,
+                "current_yes_price": None,
+                "current_no_price":  None,
+                "current_price":     None,
+                "pnl":               None,
+                "days_held":         days_held,
+                "end_date":          "",
+                "past_end_date":     False,
+                "active":            None,
+                "closed":            None,
+                "resolution":        "ERROR",
+            })
             continue
         enriched.append(enrich_position(p, market))
 

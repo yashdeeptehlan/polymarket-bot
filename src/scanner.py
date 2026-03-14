@@ -19,16 +19,23 @@ from datetime import datetime, timezone
 
 import aiohttp
 from loguru import logger
+from tenacity import (
+    RetryError,
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
 GAMMA_API_BASE = "https://gamma-api.polymarket.com"
 _PAGE_SIZE = 100
-_MIN_DAYS_OUT = int(os.getenv("SCANNER_MIN_DAYS_OUT", 5))
 
 
 class MarketScanner:
     def __init__(self):
         self.scan_interval = int(os.getenv("SCAN_INTERVAL_SECONDS", 60))
         self.min_liquidity = float(os.getenv("MIN_LIQUIDITY", 500))
+        self.min_days_out  = int(os.getenv("SCANNER_MIN_DAYS_OUT", 5))
         self._session: aiohttp.ClientSession | None = None
 
     # ------------------------------------------------------------------
@@ -66,6 +73,17 @@ class MarketScanner:
             resp.raise_for_status()
             return await resp.json()
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(min=1, max=10),
+        retry=retry_if_exception_type(aiohttp.ClientError),
+    )
+    async def _fetch_page_retrying(
+        self, session: aiohttp.ClientSession, offset: int
+    ) -> list[dict]:
+        """Fetch one page with up to 3 retries on network errors."""
+        return await self._fetch_page(session, offset)
+
     # ------------------------------------------------------------------
     # Parsing
     # ------------------------------------------------------------------
@@ -101,13 +119,13 @@ class MarketScanner:
             if not raw.get("active") or raw.get("closed"):
                 return None
 
-            # Exclude markets resolving in less than _MIN_DAYS_OUT days
+            # Exclude markets resolving in less than min_days_out days
             end_date = raw.get("endDate", "")
             if end_date:
                 try:
                     end_dt = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
                     days_left = (end_dt - datetime.now(timezone.utc)).total_seconds() / 86_400
-                    if days_left < _MIN_DAYS_OUT:
+                    if days_left < self.min_days_out:
                         return None
                 except ValueError:
                     pass
@@ -138,19 +156,31 @@ class MarketScanner:
         parse_fn,
         label: str,
     ) -> list[dict]:
-        """Generic paginator: fetch all pages, apply parse_fn, return results."""
+        """
+        Generic paginator: fetch all pages with per-page retry, apply
+        parse_fn, return results. On 3 consecutive page failures, stops.
+        """
         session = await self._session_get()
         results: list[dict] = []
         offset = 0
+        consecutive_failures = 0
+
         while True:
             try:
-                page = await self._fetch_page(session, offset)
-            except aiohttp.ClientResponseError as exc:
-                logger.error(f"HTTP error fetching markets (offset={offset}): {exc}")
-                break
-            except aiohttp.ClientError as exc:
-                logger.error(f"Network error fetching markets (offset={offset}): {exc}")
-                break
+                page = await self._fetch_page_retrying(session, offset)
+                consecutive_failures = 0
+            except RetryError as exc:
+                consecutive_failures += 1
+                logger.error(
+                    f"[{label}] offset={offset} failed after 3 attempts: "
+                    f"{exc.last_attempt.exception()}. Skipping page "
+                    f"({consecutive_failures} consecutive failure(s))."
+                )
+                if consecutive_failures >= 3:
+                    logger.error(f"[{label}] 3 consecutive failures — stopping pagination.")
+                    break
+                offset += _PAGE_SIZE
+                continue
 
             if not page:
                 break
@@ -171,13 +201,27 @@ class MarketScanner:
 
         return results
 
+    @staticmethod
+    def _dedup(results: list[dict], label: str) -> list[dict]:
+        """Deduplicate by market_id, keeping first occurrence. Logs count removed."""
+        seen: dict[str, dict] = {}
+        for m in results:
+            mid = m["market_id"]
+            if mid not in seen:
+                seen[mid] = m
+        dupes = len(results) - len(seen)
+        if dupes:
+            logger.info(f"[{label}] Removed {dupes} duplicate market(s)")
+        return list(seen.values())
+
     async def scan(self) -> list[dict]:
         """
         Fetch all active markets from the Gamma API, apply liquidity filter,
-        and return a list of normalized market dicts.
+        deduplicate by market_id, and return a list of normalized market dicts.
         """
         logger.debug("Starting market scan...")
         results = await self._paginate(self._parse_market, "scan")
+        results = self._dedup(results, "scan")
         logger.info(
             f"Scan complete: {len(results)} markets with "
             f"liquidity >= ${self.min_liquidity:,.0f}"
@@ -232,6 +276,7 @@ class MarketScanner:
 
         logger.debug(f"Starting stale market scan (last {days_back} days)...")
         results = await self._paginate(_parse_stale, "scan_stale")
+        results = self._dedup(results, "scan_stale")
         logger.info(
             f"Stale scan complete: {len(results)} markets expired in last "
             f"{days_back}d with liquidity >= ${self.min_liquidity:,.0f}"

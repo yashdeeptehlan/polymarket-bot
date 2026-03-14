@@ -4,16 +4,16 @@ bot.py
 Main entry point and orchestrator for the Polymarket trading bot.
 
 Modes:
-  OBSERVE (default) — runs the full pipeline every CYCLE_INTERVAL_MINUTES,
-    logs signals to logs/signal_history.jsonl, prints a cycle summary.
-    No trades are placed.
+  OBSERVE (default, PAPER_TRADE=false) — runs the full pipeline every
+    CYCLE_INTERVAL_MINUTES, logs signals to logs/signal_history.jsonl,
+    prints a cycle summary. No trades are placed.
 
   PAPER  (PAPER_TRADE=true) — same pipeline but also executes signals
-    through PaperTrader. Enable when ready to simulate trades.
+    through PaperTrader and auto-closes resolved positions each cycle.
 
 Scheduler:
   - Runs cycle 1 immediately on startup
-  - Waits CYCLE_INTERVAL_MINUTES (default 30) between cycles
+  - Waits CYCLE_INTERVAL_MINUTES (default 30) between cycle START times
   - Graceful shutdown on SIGINT / SIGTERM: finishes the current cycle,
     then exits cleanly
 
@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import aiofiles
+import aiohttp
 from dotenv import load_dotenv
 from loguru import logger
 
@@ -39,7 +40,9 @@ from .scanner import MarketScanner
 from .signals import Confidence, Signal, SignalEngine
 
 _SIGNAL_HISTORY = Path("logs/signal_history.jsonl")
-_CYCLE_INTERVAL = int(os.getenv("CYCLE_INTERVAL_MINUTES", 30))
+_GAMMA_BASE     = "https://gamma-api.polymarket.com"
+_CLOSE_YES_THRESH = 0.95   # close YES positions when yes_price reaches this
+_CLOSE_NO_THRESH  = 0.05   # close NO positions when yes_price drops to this
 
 
 def configure_logging() -> None:
@@ -94,15 +97,81 @@ async def _append_signal_history(
 
 class Bot:
     def __init__(self):
-        self.scanner       = MarketScanner()
-        self.signal_engine = SignalEngine()
-        self.paper_trader  = PaperTrader()
-        self.observe_only  = os.getenv("PAPER_TRADE", "true").lower() != "true"
-        self._stop_event   = asyncio.Event()
-        self._cycle        = 0
+        self._cycle_interval = int(os.getenv("CYCLE_INTERVAL_MINUTES", 30))
+        self._paper_mode     = os.getenv("PAPER_TRADE", "true").lower() == "true"
+        self.scanner         = MarketScanner()
+        self.signal_engine   = SignalEngine()
+        self.paper_trader    = PaperTrader()
+        self._stop_event     = asyncio.Event()
+        self._cycle          = 0
 
     # ------------------------------------------------------------------
-    # One cycle: scan → signals → (optionally) trade → log → summary
+    # Auto-close resolved positions
+    # ------------------------------------------------------------------
+
+    async def _close_resolved_positions(self) -> int:
+        """
+        For each open paper position, fetch the current yes_price from the
+        Gamma API. Close if the held outcome has reached the resolution threshold:
+          - YES position: yes_price >= _CLOSE_YES_THRESH → close at yes_price
+          - NO  position: yes_price <= _CLOSE_NO_THRESH  → close at (1 - yes_price)
+        Returns the number of positions closed this cycle.
+        """
+        if not self.paper_trader.positions:
+            return 0
+
+        closed_count = 0
+        timeout = aiohttp.ClientTimeout(total=10)
+
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for market_id, position in list(self.paper_trader.positions.items()):
+                try:
+                    url = f"{_GAMMA_BASE}/markets/{market_id}"
+                    async with session.get(url) as resp:
+                        if resp.status == 404:
+                            logger.warning(f"[auto-close] Market {market_id} not found (404)")
+                            continue
+                        resp.raise_for_status()
+                        data = await resp.json()
+
+                    raw_prices = data.get("outcomePrices", [])
+                    if isinstance(raw_prices, str):
+                        import json as _json
+                        raw_prices = _json.loads(raw_prices)
+                    if not isinstance(raw_prices, list) or len(raw_prices) < 1:
+                        continue
+
+                    yes_price = float(raw_prices[0])
+
+                    if position.signal_type == "YES" and yes_price >= _CLOSE_YES_THRESH:
+                        outcome_price = yes_price
+                        logger.info(
+                            f"[auto-close] YES position resolved "
+                            f"(yes={yes_price:.3f} >= {_CLOSE_YES_THRESH}): "
+                            f"{position.question[:60]}"
+                        )
+                        pnl = await self.paper_trader.close_position(market_id, outcome_price)
+                        if pnl is not None:
+                            closed_count += 1
+
+                    elif position.signal_type == "NO" and yes_price <= _CLOSE_NO_THRESH:
+                        outcome_price = round(1.0 - yes_price, 6)
+                        logger.info(
+                            f"[auto-close] NO position resolved "
+                            f"(yes={yes_price:.3f} <= {_CLOSE_NO_THRESH}, "
+                            f"no={outcome_price:.3f}): {position.question[:60]}"
+                        )
+                        pnl = await self.paper_trader.close_position(market_id, outcome_price)
+                        if pnl is not None:
+                            closed_count += 1
+
+                except Exception as exc:
+                    logger.warning(f"[auto-close] Failed to check {market_id}: {exc}")
+
+        return closed_count
+
+    # ------------------------------------------------------------------
+    # One cycle: auto-close → scan → signals → (optionally) trade → log → summary
     # ------------------------------------------------------------------
 
     async def _run_cycle(self) -> None:
@@ -112,23 +181,28 @@ class Bot:
 
         logger.info(f"[Bot] ── Cycle {self._cycle} starting ──")
 
-        # 1. Scan markets
+        # 1. Auto-close any resolved positions (paper mode only)
+        auto_closed = 0
+        if self._paper_mode:
+            auto_closed = await self._close_resolved_positions()
+
+        # 2. Scan markets
         markets = await self.scanner.scan()
 
-        # 2. Evaluate signals
+        # 3. Evaluate signals
         signals = await self.signal_engine.evaluate_all(markets, fetch_prices=True)
 
-        # 3. Counters for summary line
+        # 4. Counters for summary line
         n_high     = sum(1 for s in signals if s.confidence == Confidence.HIGH)
         n_conflict = sum(1 for s in signals if s.confidence == Confidence.CONFLICT)
 
-        # 4. Persist signal history
+        # 5. Persist signal history
         await _append_signal_history(self._cycle, ts, signals, len(markets))
 
-        # 5. Optional: paper trade — HIGH confidence only, max 3 per cycle,
+        # 6. Optional: paper trade — HIGH confidence only, max 3 per cycle,
         #    skip markets already held
         placed = 0
-        if not self.observe_only and not self.paper_trader.halted:
+        if self._paper_mode and not self.paper_trader.halted:
             for sig in signals:
                 if placed >= 3:
                     break
@@ -142,19 +216,21 @@ class Bot:
                 if await self.paper_trader.execute(sig):
                     placed += 1
 
-        # 6. Console summary line
-        trade_note = f" | {placed} placed" if not self.observe_only else " | observe only"
+        # 7. Console summary line
+        mode_note = f" | {placed} placed" if self._paper_mode else " | observe only"
+        if auto_closed:
+            mode_note += f" | {auto_closed} auto-closed"
         print(
             f"\n  Cycle {self._cycle:>3} "
             f"| {len(markets):>6,} markets "
             f"| {len(signals):>3} signals "
             f"| {n_high} HIGH "
             f"| {n_conflict} CONFLICT"
-            f"{trade_note}"
+            f"{mode_note}"
             f"  [{cycle_start.strftime('%H:%M UTC')}]"
         )
 
-        # 7. Show CONFLICT signals prominently if any found
+        # 8. Show CONFLICT signals prominently if any found
         conflicts = [s for s in signals if s.confidence == Confidence.CONFLICT]
         if conflicts:
             print(f"\n  ◀ {len(conflicts)} CONFLICT signal(s) this cycle:")
@@ -176,20 +252,20 @@ class Bot:
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
-        mode = "OBSERVE" if self.observe_only else "PAPER TRADE"
+        mode = "PAPER TRADE" if self._paper_mode else "OBSERVE"
         logger.info(
             f"[Bot] Starting in {mode} mode. "
-            f"Cycle interval: {_CYCLE_INTERVAL}m. "
+            f"Cycle interval: {self._cycle_interval}m. "
             f"Ctrl+C to stop."
         )
         print(f"\n{'═'*64}")
         print(f"  Polymarket Bot — {mode} mode")
-        print(f"  Cycle interval : {_CYCLE_INTERVAL} minutes")
+        print(f"  Cycle interval : {self._cycle_interval} minutes")
         print(f"  Signal history : {_SIGNAL_HISTORY}")
         print(f"{'═'*64}\n")
 
         while not self._stop_event.is_set():
-            cycle_start_mono = asyncio.get_event_loop().time()
+            cycle_start_mono = asyncio.get_running_loop().time()
             try:
                 await self._run_cycle()
             except asyncio.CancelledError:
@@ -197,9 +273,9 @@ class Bot:
             except Exception:
                 logger.exception(f"[Bot] Cycle {self._cycle} failed")
 
-            # Wait for remainder of interval so cycles fire every CYCLE_INTERVAL minutes
-            elapsed = asyncio.get_event_loop().time() - cycle_start_mono
-            remaining = max(0.0, _CYCLE_INTERVAL * 60 - elapsed)
+            # Wait for remainder of interval so cycles fire every _cycle_interval minutes
+            elapsed = asyncio.get_running_loop().time() - cycle_start_mono
+            remaining = max(0.0, self._cycle_interval * 60 - elapsed)
             try:
                 await asyncio.wait_for(
                     self._stop_event.wait(),

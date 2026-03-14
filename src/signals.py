@@ -113,16 +113,10 @@ class Signal:
 # Config
 # ---------------------------------------------------------------------------
 
-_MIN_DAYS      = int(os.getenv("SIGNAL_MIN_DAYS", 3))
-_MAX_DAYS      = int(os.getenv("SIGNAL_MAX_DAYS", 30))
-_MIN_LIQUIDITY = float(os.getenv("SIGNAL_MIN_LIQUIDITY", 5_000))
-_PRICE_MIN     = 0.05
-_PRICE_MAX     = 0.95
-_DEAD_ZONE_LO  = 0.45
-_DEAD_ZONE_HI  = 0.55
-_TOP_N         = int(os.getenv("SIGNAL_TOP_N", 20))   # signals to return after all filters
-_POOL_SIZE     = int(os.getenv("SIGNAL_POOL_SIZE", 100))  # candidates fed into EV filter
-_FLAT_SIZE     = float(os.getenv("SIGNAL_SIZE", 5.0))
+_PRICE_MIN    = 0.05
+_PRICE_MAX    = 0.95
+_DEAD_ZONE_LO = 0.45
+_DEAD_ZONE_HI = 0.55
 
 _HIGH_THRESHOLD = 0.15   # spot >15% from target → HIGH
 _LOW_THRESHOLD  = 0.05   # spot <5% from target  → LOW
@@ -159,14 +153,14 @@ _ASSET_PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\bXRP\b",                  re.IGNORECASE), "ripple"),
     (re.compile(r"\bHYPE\b|Hyperliquid",     re.IGNORECASE), "hyperliquid"),
     (re.compile(r"\bSOL\b|Solana",           re.IGNORECASE), "solana"),
-    (re.compile(r"\bGold\b|\bGC\b|\bXAU\b",      re.IGNORECASE), "gold"),
+    (re.compile(r"\bGold\b(?!\s+(?:Cards?|medal))|\bGC\b|\bXAU\b", re.IGNORECASE), "gold"),
     (re.compile(r"\bSilver\b|\bXAG\b",           re.IGNORECASE), "silver"),
     (re.compile(r"\bCrude Oil\b|\bWTI\b|\bCL\b", re.IGNORECASE), "crude_oil"),
 ]
 
 # Question-direction keywords
-_UPWARD_RE   = re.compile(r"\babove\b|\bexceed\b|\bhigher\b|\breach\b|\bhit high\b|\bover\b", re.IGNORECASE)
-_DOWNWARD_RE = re.compile(r"\bbelow\b|\bdip\b|\bdrop\b|\bhit low\b|\bunder\b|\blow\b",       re.IGNORECASE)
+_UPWARD_RE   = re.compile(r"\babove\b|\bexceed\b|\bhigher\b|\breach\b|\bhit high\b|\bover\b|\(HIGH\)", re.IGNORECASE)
+_DOWNWARD_RE = re.compile(r"\bbelow\b|\bdip\b|\bdrop\b|\bhit low\b|\bunder\b|\blow\b|\(LOW\)",         re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -175,9 +169,13 @@ _DOWNWARD_RE = re.compile(r"\bbelow\b|\bdip\b|\bdrop\b|\bhit low\b|\bunder\b|\bl
 
 class SignalEngine:
     def __init__(self):
-        self.min_liquidity    = _MIN_LIQUIDITY
-        self.recommended_size = _FLAT_SIZE
-        self._now = lambda: datetime.now(timezone.utc)
+        self.min_liquidity    = float(os.getenv("SIGNAL_MIN_LIQUIDITY", 5_000))
+        self.recommended_size = float(os.getenv("SIGNAL_SIZE", 5.0))
+        self.min_days         = int(os.getenv("SIGNAL_MIN_DAYS", 3))
+        self.max_days         = int(os.getenv("SIGNAL_MAX_DAYS", 30))
+        self.top_n            = int(os.getenv("SIGNAL_TOP_N", 20))
+        self.pool_size        = int(os.getenv("SIGNAL_POOL_SIZE", 100))
+        self._now             = lambda: datetime.now(timezone.utc)
 
     # ------------------------------------------------------------------
     # Filters
@@ -191,9 +189,9 @@ class SignalEngine:
         except ValueError:
             return f"unparseable end_date: {end_date!r}"
         days_left = (end_dt - self._now()).total_seconds() / 86_400
-        if days_left < _MIN_DAYS:
+        if days_left < self.min_days:
             return f"resolves too soon ({days_left:.1f}d)"
-        if days_left > _MAX_DAYS:
+        if days_left > self.max_days:
             return f"resolves too far out ({days_left:.1f}d)"
         return None
 
@@ -459,7 +457,7 @@ class SignalEngine:
         # Take a wider pool by edge before enrichment so YES signals survive
         # the EV filter (high-edge NO positions dominate a narrow top-N cut)
         signals.sort(key=lambda s: s.edge, reverse=True)
-        top = signals[:_POOL_SIZE]
+        top = signals[:self.pool_size]
 
         if fetch_prices:
             # Discover which assets are needed for this top slice
@@ -488,13 +486,13 @@ class SignalEngine:
 
         # Re-sort: CONFLICT first, then HIGH, MEDIUM, LOW; edge within tier
         top.sort(key=lambda s: (s.confidence.sort_key, -s.edge))
-        top = top[:_TOP_N]
+        top = top[:self.top_n]
 
         conflict_n = sum(1 for s in top if s.confidence == Confidence.CONFLICT)
         high_n     = sum(1 for s in top if s.confidence == Confidence.HIGH)
         logger.info(
             f"SignalEngine: {len(markets)} markets → {len(signals)} signals "
-            f"→ pool {_POOL_SIZE} → EV dropped {ev_dropped} → returning {len(top)}"
+            f"→ pool {self.pool_size} → EV dropped {ev_dropped} → returning {len(top)}"
             f" | CONFLICT={conflict_n} HIGH={high_n}"
         )
         return top

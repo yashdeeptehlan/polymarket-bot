@@ -10,6 +10,7 @@ P&L model (shares-based):
 
 Daily loss limit:
   If session_pnl drops below -$10, trading is halted for the session.
+  session_pnl persists across restarts via logs/session.json (keyed by date).
 
 Entry point: PaperTrader.execute(signal) -> bool
 """
@@ -63,24 +64,39 @@ class ClosedTrade:
 
 _STARTING_BALANCE = 100.0
 _DAILY_LOSS_LIMIT = -10.0
+_SESSION_FILE     = Path("logs/session.json")
 
 
 class PaperTrader:
     def __init__(self):
-        self.balance: float = float(os.getenv("PAPER_BALANCE", _STARTING_BALANCE))
         self.positions: dict[str, Position] = {}   # market_id -> Position
         self.closed_trades: list[ClosedTrade] = []
         self.session_pnl: float = 0.0              # realized P&L this session
         self.trade_log_path = Path("logs/paper_trades.jsonl")
         self.trade_log_path.parent.mkdir(exist_ok=True)
+
+        # Replay full history to restore correct balance and open positions
+        self.balance: float = float(os.getenv("PAPER_BALANCE", _STARTING_BALANCE))
         self._load_positions()
+        self._load_session_pnl()
+
+    # ------------------------------------------------------------------
+    # Persistence — positions
+    # ------------------------------------------------------------------
 
     def _load_positions(self) -> None:
-        """Replay trade log to restore open positions from a previous session."""
+        """
+        Replay the full trade log to restore open positions and compute the
+        correct running balance (including realized P&L from closed trades).
+        """
         if not self.trade_log_path.exists():
             return
 
+        initial_balance = float(os.getenv("PAPER_BALANCE", _STARTING_BALANCE))
+        running_balance = initial_balance
         opened: dict[str, dict] = {}
+        open_counts: dict[str, int] = {}
+
         with self.trade_log_path.open() as f:
             for line in f:
                 line = line.strip()
@@ -94,8 +110,15 @@ class PaperTrader:
                 ev  = record.get("event")
                 if ev == "open":
                     opened[mid] = record
+                    open_counts[mid] = open_counts.get(mid, 0) + 1
+                    running_balance -= record["size_usdc"]
                 elif ev == "close":
                     opened.pop(mid, None)
+                    open_counts.pop(mid, None)
+                    # Return stake + realized P&L
+                    running_balance += record["size_usdc"] + record["pnl"]
+
+        self.balance = running_balance
 
         for mid, r in opened.items():
             self.positions[mid] = Position(
@@ -107,13 +130,50 @@ class PaperTrader:
                 shares=r["shares"],
                 opened_at=r["opened_at"],
             )
-            self.balance -= r["size_usdc"]
+
+        dupes = {mid: n for mid, n in open_counts.items() if n > 1}
+        if dupes:
+            logger.warning(
+                f"[PaperTrader] {len(dupes)} market(s) with duplicate open events "
+                f"(duplicate guard missed): {list(dupes.keys())}"
+            )
 
         if self.positions:
             logger.info(
-                f"[PaperTrader] Restored {len(self.positions)} open position(s) "
-                f"from previous session. Balance: ${self.balance:.2f}"
+                f"[PaperTrader] Restored {len(self.positions)} open position(s). "
+                f"Balance: ${self.balance:.2f} (initial: ${initial_balance:.2f})"
             )
+
+    # ------------------------------------------------------------------
+    # Persistence — session P&L
+    # ------------------------------------------------------------------
+
+    def _load_session_pnl(self) -> None:
+        """Restore today's session P&L from disk if the date matches."""
+        if not _SESSION_FILE.exists():
+            return
+        try:
+            data = json.loads(_SESSION_FILE.read_text())
+            today = datetime.now(timezone.utc).date().isoformat()
+            if data.get("date") == today:
+                self.session_pnl = float(data.get("session_pnl", 0.0))
+                if self.session_pnl != 0:
+                    logger.info(
+                        f"[PaperTrader] Restored session P&L: "
+                        f"${self.session_pnl:.4f} (date: {today})"
+                    )
+        except (json.JSONDecodeError, KeyError, ValueError, OSError):
+            pass
+
+    def _save_session_pnl(self) -> None:
+        """Persist today's session P&L to disk."""
+        today = datetime.now(timezone.utc).date().isoformat()
+        try:
+            _SESSION_FILE.write_text(
+                json.dumps({"date": today, "session_pnl": self.session_pnl})
+            )
+        except OSError as exc:
+            logger.warning(f"[PaperTrader] Failed to save session P&L: {exc}")
 
     # ------------------------------------------------------------------
     # Guards
@@ -204,6 +264,7 @@ class PaperTrader:
         # Return the original USDC stake plus profit (stake is already deducted)
         self.balance += position.size_usdc + pnl
         self.session_pnl += pnl
+        self._save_session_pnl()
 
         closed = ClosedTrade(
             market_id=position.market_id,
