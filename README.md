@@ -14,7 +14,9 @@ An async Python bot for scanning, analyzing, and (paper) trading prediction mark
 │   ├── pricer.py        # Live spot price fetching (CoinGecko + Yahoo Finance)
 │   ├── correlator.py    # Detects monotonicity violations across related markets
 │   ├── resolver.py      # Finds stale markets (expired but still trading)
-│   └── backcheck.py     # Portfolio review tool: P&L by position
+│   ├── backcheck.py     # Portfolio review tool: P&L by position
+│   └── api.py           # Read-only FastAPI dashboard backend
+├── frontend/            # React + Vite dashboard (signals, portfolio, status)
 ├── logs/
 │   ├── bot.log              # Rotated runtime log
 │   ├── paper_trades.jsonl   # Full trade history (open + close events)
@@ -100,6 +102,36 @@ python -m src.resolver
 python -m pytest tests/ -v
 ```
 
+## Dashboard (read-only)
+
+The dashboard shows the last cycle’s signals, open positions, balance, and bot status. It reads from the same log files the bot writes; it does not start or stop the bot.
+
+**Run locally (from repo root):**
+
+```bash
+# Terminal 1 — API (run from repo root so logs/ is available; --reload-dir src avoids venv reload storms)
+python -m uvicorn src.api:app --reload --reload-dir src --port 8000
+
+# Terminal 2 — React frontend
+cd frontend && npm install && npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000). The frontend proxies `/api` to the API.
+
+**Dashboard features:**
+- **Live ticker bar** — BTC, ETH, SOL, XRP, HYPE, Gold, Silver prices with 24h % change, refreshed every 30 seconds. Each asset links to TradingView.
+- **Signals table** — confidence-graded rows with subtle glow effects; CONFLICT badge pulses in red.
+- **Portfolio P&L** — positions table shows live `Current Price` and `P&L` columns (from latest signal snapshot); stat cards include sparkline indicators.
+- **Status bar** — glowing green dot when bot is running.
+
+**Deploy with Docker (one command):**
+
+```bash
+docker compose up -d
+```
+
+Then open [http://localhost:3000](http://localhost:3000) for the dashboard. The compose stack runs the bot, API, and frontend (nginx); the API and bot share a `logs` volume.
+
 ## Configuration
 
 All settings via `.env` (read after startup — overrides apply correctly):
@@ -116,6 +148,12 @@ All settings via `.env` (read after startup — overrides apply correctly):
 | `SIGNAL_SIZE` | `5.0` | USDC per paper trade |
 | `SCANNER_MIN_DAYS_OUT` | `5` | Scanner excludes markets resolving sooner |
 | `MIN_LIQUIDITY` | `500` | Scanner minimum liquidity filter |
+| `PAPER_BALANCE` | `100.0` | Starting balance for paper trading (API dashboard uses this for display) |
+| `SIGNAL_SIZING` | `flat` | `flat` = same size for all tiers; `confidence` = scale by HIGH/MEDIUM/LOW |
+| `SIGNAL_SIZE_HIGH` | `5.0` | USDC per trade for HIGH confidence (when `SIGNAL_SIZING=confidence`) |
+| `SIGNAL_SIZE_MEDIUM` | `3.0` | USDC for MEDIUM (when `SIGNAL_SIZING=confidence`) |
+| `SIGNAL_SIZE_LOW` | `2.0` | USDC for LOW (when `SIGNAL_SIZING=confidence`); CONFLICT = 0, not traded |
+| `DISABLE_YAHOO_COMMODITIES` | — | Set to `true` to skip gold/silver prices (Yahoo API can fail outside market hours) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 
 ## P&L Mechanics

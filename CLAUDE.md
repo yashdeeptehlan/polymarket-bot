@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+**Handoff (2026-03-14):** All RED and YELLOW audit items are done. Health: GREEN for paper trading. Dashboard redesigned as trading terminal: live ticker bar (BTC/ETH/SOL/XRP/HYPE/Gold/Silver via `GET /prices`, 30s refresh, TradingView links), portfolio P&L columns (current_price + upnl from signal snapshot), confidence badge glows, CONFLICT pulse animation, sparklines in stat cards. `/prices` uses lazy import of `pricer.get_ticker_prices()` to avoid uvicorn startup hang. Optional next: G4 (CONFLICT notifications), G6 (live trading), tests for sizing. See `.claude/todo.md` and `AUDIT.md`.
+
 ## Commands
 
 ```bash
@@ -28,6 +30,10 @@ python -m pytest tests/ -v
 # Run a single test file
 python -m pytest tests/test_signals.py -v
 python -m pytest tests/test_scanner.py -v
+
+# Dashboard (read-only): API + React frontend
+python -m uvicorn src.api:app --reload --reload-dir src --port 8000   # from repo root; --reload-dir src avoids venv reload storms
+cd frontend && npm install && npm run dev   # frontend at http://localhost:3000, proxies /api to :8000
 ```
 
 Note: pytest runs take ~2–3 minutes due to import overhead from the large venv (aiohttp, tenacity, etc.). All tests are unit tests — no network calls.
@@ -43,10 +49,26 @@ MarketScanner.scan()          ← paginates Gamma API, deduplicates, filters
     ↓
 SignalEngine.evaluate_all()   ← filters, enriches with spot prices, ranks
     ↓
-PaperTrader.execute()         ← flat $5 paper trades, HIGH confidence only
+PaperTrader.execute()         ← paper trades (size from SIGNAL_SIZE or SIGNAL_SIZING=confidence), HIGH confidence only
 ```
 
-**Critical constraint:** All `os.getenv()` calls that should be configurable via `.env` must live inside `__init__()` methods, not at module level. `load_dotenv()` runs in `bot.main()` — any module-level `os.getenv()` call executes before `.env` is loaded and silently ignores overrides.
+**Critical constraint:** All `os.getenv()` calls that should be configurable via `.env` must live inside `__init__()` methods, not at module level. `load_dotenv()` runs in `bot.main()` — any module-level `os.getenv()` call executes before `.env` is loaded and silently ignores overrides. Exception: `src/api.py` calls `load_dotenv()` at import so the API can run standalone (uvicorn) and still read `.env` for `PAPER_BALANCE`.
+
+### Dashboard (API + frontend)
+
+The dashboard is read-only: `src/api.py` (FastAPI) and the React app in `frontend/` read from the same log files (`signal_history.jsonl`, `paper_trades.jsonl`, `session.json`). They do not start or stop the bot.
+
+Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Docker, nginx in the frontend container proxies `/api/` to the API service.
+
+`GET /prices` — lazy-imports `pricer.get_ticker_prices()` at request time (not at startup). Returns `{asset: {price, change_24h}}` for BTC/ETH/SOL/XRP/HYPE/Gold/Silver. The lazy import is required: top-level import of pricer in api.py causes uvicorn to hang on startup (aiohttp + FastAPI interaction).
+
+`GET /portfolio` — now enriches positions with `current_price` (no_price or yes_price from the latest signal snapshot, matched by market_id) and `upnl = (current_price − entry_price) × shares`. If the position's market is not in the latest snapshot, both fields are null.
+
+**Dashboard components:**
+- `TickerBar.jsx` — sticky bar below header; 30s auto-refresh via separate `useEffect`; each asset links to TradingView.
+- `Portfolio.jsx` — stat cards include SVG sparklines (deterministic visual, seeded from market_id; not real data); positions table has Current Price + P&L columns.
+- `StatusBar.jsx` — `status-dot-running` CSS class triggers green glow pulse animation.
+- `App.css` — trading terminal palette (`#0a0e1a` base); CONFLICT badge `conflict-pulse` animation; vertical grid lines on table cells; HIGH/MEDIUM badge glow via `box-shadow`.
 
 ### Data flow between modules
 
@@ -79,7 +101,7 @@ Gold asset pattern excludes "Gold Card/Cards" and "gold medal" via negative look
 |------|---------|
 | `logs/paper_trades.jsonl` | Append-only trade log; replayed on startup to restore balance and open positions |
 | `logs/session.json` | `{"date": "YYYY-MM-DD", "session_pnl": float}` — daily loss limit persists across restarts |
-| `logs/signal_history.jsonl` | Per-cycle signal snapshots; no rotation, grows unboundedly |
+| `logs/signal_history.jsonl` | Per-cycle signal snapshots; rotated to last 1000 lines in bot.py |
 | `logs/bot.log` | Rotating log (10 MB, 7 days) |
 
 `PaperTrader._load_positions()` replays the full JSONL from the beginning each startup to compute correct balance: opens subtract, closes add back stake+pnl.
@@ -103,11 +125,7 @@ All tests mock network calls. Run with `pytest tests/ -v`.
 
 ## Known open issues
 
-See `AUDIT.md` for the full prioritized issue list. Key YELLOW items affecting daily work:
-- Position sizing is flat $5 regardless of confidence or edge
-- Yahoo Finance spot prices for gold/silver can break silently outside market hours
-- `signal_history.jsonl` has no rotation — prune manually if it grows large
-- `py-clob-client`, `web3`, `pandas`, `numpy` in `requirements.txt` are unused dead dependencies
+See `AUDIT.md` for the full prioritized issue list. All YELLOW items addressed. Position sizing: set `SIGNAL_SIZING=confidence` and optionally `SIGNAL_SIZE_HIGH`/`SIGNAL_SIZE_MEDIUM`/`SIGNAL_SIZE_LOW` for tiered sizing.
 
 ## Commit rules
 

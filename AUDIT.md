@@ -22,6 +22,10 @@ All 9 RED critical bugs resolved:
 
 Also fixed in bot.py: replaced deprecated `asyncio.get_event_loop()` with `asyncio.get_running_loop()`.
 
+**Dashboard and Docker (post–TASK 2/3):** FastAPI at `src/api.py` (GET /signals, /portfolio, /health), React frontend in `frontend/`, and Docker (root Dockerfile, frontend/Dockerfile, docker-compose.yml) were added. Fixed API env handling: `api.py` now calls `load_dotenv()` at import so `PAPER_BALANCE` is read from `.env` when the API runs standalone (uvicorn).
+
+**YELLOW fixes (2026-03-14):** Y4 — signal_history rotation. Y8 — dead deps removed. Y2 — CoinGecko 429. Y3 — Yahoo + DISABLE_YAHOO_COMMODITIES. Y5 — scan_stale API date filter. Y6 — direction regex. Y7 — resolver monthrange. Y10 — correlator public API. **Y1 — Position sizing:** `signals.py` supports `SIGNAL_SIZING=confidence` with `SIGNAL_SIZE_HIGH` (default 5), `SIGNAL_SIZE_MEDIUM` (3), `SIGNAL_SIZE_LOW` (2); CONFLICT = 0. Paper trader rejects zero-size trades.
+
 ### Test Coverage Added (2026-03-14)
 
 74 pytest unit tests across 2 files, zero network calls (all mocked):
@@ -43,18 +47,9 @@ None remaining from the original 9.
 
 ### Still Open — YELLOW (fix before public launch)
 
-| # | File | Issue |
-|---|------|-------|
-| Y1 | `paper_trade.py` | Flat $5 sizing — no Kelly criterion, no confidence-weighted allocation |
-| Y2 | `pricer.py` | CoinGecko 429 not handled — price validation silently disabled on rate limit |
-| Y3 | `pricer.py` | Yahoo Finance GC=F/SI=F is undocumented; no fallback when it breaks |
-| Y4 | `bot.py` | `signal_history.jsonl` grows unbounded — no rotation |
-| Y5 | `scanner.py` | `scan_stale()` fetches entire catalogue to filter by date — use API date filter |
-| Y6 | `signals.py` | `\bover\b` and `\bdrop\b` in direction regex — some false positives in non-price questions |
-| Y7 | `backcheck.py` | `_DATE_RE` uses day=28 as proxy for end-of-month |
-| Y8 | `requirements.txt` | Dead deps: `pandas`, `numpy`, `web3`, `py-clob-client` — installed but never imported |
-| Y9 | Project | No `.gitignore` entry for `.env` — risk of committing secrets |
-| Y10 | `correlator.py` | Imports private names from `signals.py` — breaks silently on refactor |
+None. All YELLOW items addressed.
+
+*Fixed: Y1 (confidence-weighted sizing via SIGNAL_SIZING + SIGNAL_SIZE_HIGH/MEDIUM/LOW), Y2–Y10 as previously noted.*
 
 ---
 
@@ -64,16 +59,38 @@ None remaining from the original 9.
 |---|-------|
 | G1 | aiohttp session-per-call in `pricer.py` (minor latency) |
 | G2 | `scan()` pagination has no hard upper bound |
-| G3 | No health check / liveness endpoint |
+| G3 | ~~No health check / liveness endpoint~~ — GET /health added in dashboard API |
 | G4 | No CONFLICT signal notifications (Slack, email, etc.) |
 | G5 | `_classify()` `active=False, closed=False` edge case (minor display) |
 | G6 | No live trading implementation (entire real-money path is a stub) |
 
 ---
 
-### Health: 🟡 YELLOW
+### Dashboard Visual Redesign (2026-03-14)
 
-All critical (RED) bugs fixed. Not yet ready for real money due to missing position sizing, no live trading path, and Yahoo Finance fragility. Safe for extended paper trading.
+**Priority 1 — Live asset ticker bar:**
+- Added `GET /prices` endpoint to `api.py` (lazy-imports `pricer.get_ticker_prices()`)
+- Added `get_ticker_prices()` to `pricer.py` — single CoinGecko request with `include_24hr_change=true` for BTC/ETH/SOL/XRP/HYPE; Yahoo Finance with `previousClose` for Gold/Silver
+- New `TickerBar.jsx` component: sticky below header, 30s refresh, price + 24h % change colored green/red, each asset links to TradingView chart
+
+**Priority 2 — Trading terminal visual refresh:**
+- Darker base (`#0a0e1a`/`#0d1117`/`#080c14`), tighter spacing, GitHub-dark palette
+- Glowing pulsing status dot (`status-dot-running` animation) when bot is running
+- CONFLICT badge: animated red glow pulse (`conflict-pulse` keyframes)
+- HIGH/MEDIUM badges: subtle `box-shadow` glow
+- Signals table: vertical grid lines on `td`/`th` for terminal feel
+- Portfolio stat cards: `stat-value-row` with deterministic SVG sparkline (visual only, not real data)
+
+**Priority 3 — Position P&L:**
+- `GET /portfolio` now enriches each position with `current_price` (from latest signal snapshot) and `upnl` = `(current_price − entry_price) × shares`
+- Portfolio table: new Current and P&L columns, P&L colored green/red
+- `_get_current_prices_from_signals()` helper in `api.py` (file-only, no network)
+
+All 74 tests still pass.
+
+### Health: 🟢 GREEN (paper trading)
+
+All RED and YELLOW items addressed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, and visual confidence indicators. Not for real money (no live trading implementation); safe for extended paper trading and dashboard use.
 
 ---
 

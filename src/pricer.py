@@ -27,6 +27,7 @@ ASSET NAME MAP (used as keys in fetch_spot_prices return value):
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Optional
 
 import aiohttp
@@ -61,14 +62,25 @@ async def get_crypto_prices(coin_ids: list[str]) -> dict[str, float]:
     """
     Batch-fetch USD prices for multiple CoinGecko coin ids in a single request.
     Returns a dict of coin_id → price. Missing ids are omitted (not raised).
+    On 429 (rate limit), logs clearly and returns {} so callers don't silently lose validation.
     """
     if not coin_ids:
         return {}
     params = {"ids": ",".join(coin_ids), "vs_currencies": "usd"}
-    async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
-        async with session.get(_COINGECKO_URL, params=params) as resp:
-            resp.raise_for_status()
-            data = await resp.json()
+    try:
+        async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+            async with session.get(_COINGECKO_URL, params=params) as resp:
+                if resp.status == 429:
+                    logger.warning(
+                        "[pricer] CoinGecko rate limit (429) — crypto prices skipped this cycle. "
+                        "Consider reducing scan frequency or adding a cache."
+                    )
+                    return {}
+                resp.raise_for_status()
+                data = await resp.json()
+    except aiohttp.ClientError as exc:
+        logger.warning(f"[pricer] CoinGecko request failed: {exc}")
+        return {}
 
     result = {}
     for cid in coin_ids:
@@ -88,12 +100,21 @@ async def get_crypto_price(coin_id: str) -> float:
     return result[coin_id]
 
 
+def _yahoo_disabled() -> bool:
+    """Check env to skip Yahoo (undocumented API; can break outside market hours)."""
+    return os.getenv("DISABLE_YAHOO_COMMODITIES", "").lower() in ("1", "true", "yes")
+
+
 async def _get_yahoo_price(symbol: str, label: str) -> Optional[float]:
     """
     Fetch the latest market price for a Yahoo Finance ticker symbol.
-    Uses the public chart API (no key required).
+    Uses the public chart API (no key required). Can break outside market hours.
     Returns None on any failure rather than raising.
+    Set DISABLE_YAHOO_COMMODITIES=true to skip gold/silver and avoid failures.
     """
+    if _yahoo_disabled():
+        logger.debug(f"[pricer] {label} ({symbol}) skipped (DISABLE_YAHOO_COMMODITIES)")
+        return None
     url = _YAHOO_CHART.format(symbol)
     try:
         async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
@@ -109,7 +130,10 @@ async def _get_yahoo_price(symbol: str, label: str) -> Optional[float]:
         logger.warning(f"[pricer] Yahoo {symbol} returned price={price}")
         return None
     except Exception as exc:
-        logger.warning(f"[pricer] {label} price fetch failed ({symbol}): {exc}")
+        logger.warning(
+            f"[pricer] {label} ({symbol}) unavailable: {exc}. "
+            "Yahoo chart API is undocumented; set DISABLE_YAHOO_COMMODITIES=true to skip."
+        )
         return None
 
 
@@ -190,5 +214,81 @@ async def fetch_spot_prices(assets: set[str]) -> dict[str, Optional[float]]:
     # crude_oil (always None — kept for interface compatibility)
     if "crude_oil" in other_assets:
         result["crude_oil"] = None
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Ticker bar: prices + 24h change for dashboard display
+# ---------------------------------------------------------------------------
+
+# Assets shown in the ticker bar
+_TICKER_CRYPTOS: dict[str, str] = {
+    "bitcoin":     "bitcoin",
+    "ethereum":    "ethereum",
+    "solana":      "solana",
+    "ripple":      "ripple",
+    "hyperliquid": "hyperliquid",
+}
+
+
+async def get_ticker_prices() -> dict[str, dict]:
+    """
+    Fetch current prices and 24h % change for the dashboard ticker bar.
+    Returns: {asset_name: {"price": float | None, "change_24h": float | None}}
+    Assets: bitcoin, ethereum, solana, ripple, hyperliquid, gold, silver
+    """
+    all_assets = list(_TICKER_CRYPTOS.keys()) + ["gold", "silver"]
+    result: dict[str, dict] = {a: {"price": None, "change_24h": None} for a in all_assets}
+
+    # Single CoinGecko request with 24h change included
+    coin_ids = list(_TICKER_CRYPTOS.values())
+    params = {
+        "ids": ",".join(coin_ids),
+        "vs_currencies": "usd",
+        "include_24hr_change": "true",
+    }
+    try:
+        async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+            async with session.get(_COINGECKO_URL, params=params) as resp:
+                if resp.status == 429:
+                    logger.warning("[pricer] CoinGecko rate limit (429) — ticker prices unavailable")
+                else:
+                    resp.raise_for_status()
+                    data = await resp.json()
+                    id_to_asset = {v: k for k, v in _TICKER_CRYPTOS.items()}
+                    for cid, info in data.items():
+                        asset = id_to_asset.get(cid)
+                        if asset:
+                            price = info.get("usd")
+                            chg = info.get("usd_24h_change")
+                            result[asset]["price"] = float(price) if price else None
+                            result[asset]["change_24h"] = round(float(chg), 4) if chg is not None else None
+    except Exception as exc:
+        logger.warning(f"[pricer] Ticker crypto fetch failed: {exc}")
+
+    # Yahoo Finance: get price + previousClose for 24h change
+    async def _yahoo_ticker(symbol: str, label: str) -> tuple:
+        if _yahoo_disabled():
+            return None, None
+        url = _YAHOO_CHART.format(symbol)
+        try:
+            async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+                async with session.get(url, headers=_YAHOO_HEADERS) as resp:
+                    resp.raise_for_status()
+                    data = await resp.json()
+            meta = data["chart"]["result"][0]["meta"]
+            price = float(meta.get("regularMarketPrice", 0))
+            prev = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0)
+            change = round((price - prev) / prev * 100, 4) if prev else None
+            return (price if price > 0 else None), change
+        except Exception as exc:
+            logger.warning(f"[pricer] Ticker {label} ({symbol}) failed: {exc}")
+            return None, None
+
+    gold_p, gold_c = await _yahoo_ticker("GC=F", "gold")
+    silver_p, silver_c = await _yahoo_ticker("SI=F", "silver")
+    result["gold"]   = {"price": gold_p,   "change_24h": gold_c}
+    result["silver"] = {"price": silver_p, "change_24h": silver_c}
 
     return result
