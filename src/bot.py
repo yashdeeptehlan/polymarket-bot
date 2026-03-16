@@ -411,6 +411,13 @@ class Bot:
         # 4. Counters for summary line
         n_high     = sum(1 for s in signals if s.confidence == Confidence.HIGH)
         n_conflict = sum(1 for s in signals if s.confidence == Confidence.CONFLICT)
+        logger.info(
+            f"[Bot] Full scan complete: "
+            f"{self.scanner.pages_fetched} pages, "
+            f"{len(markets):,} markets, "
+            f"{len(signals)} signals "
+            f"({n_high} HIGH, {n_conflict} CONFLICT)"
+        )
 
         # 5. Persist signal history
         await _append_signal_history(self._cycle, ts, signals, len(markets))

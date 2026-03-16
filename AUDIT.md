@@ -211,6 +211,16 @@ New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack in
 
 84/84 tests passing.
 
+### Three dashboard/API bug fixes (2026-03-16)
+
+- **Bug 1 — Dashboard cycle count and last-cycle time missing:** `get_health()` was returning raw bot_internal data which has `"cycle"` and `"last_cycle_at"` but `StatusBar.jsx` reads `"cycles_run"` and `"last_cycle_ago_seconds"`. Fixed by normalizing the bot_internal response in `api.py`: compute `cycles_run = bot_data["cycle"]` and `last_cycle_ago_seconds` from `last_cycle_at` at request time (not baked into snapshot, which would go stale).
+
+- **Bug 2 — Ticker prices slow on every load:** `GET /prices` was doing a live network fetch (CoinGecko + Yahoo) on every call. Fixed by adding a 60-second in-memory cache (`_prices_cache`, `_prices_cache_at`) in `api.py`. Cached value returned instantly; fresh fetch only when > 60s old. Stale cache returned on error instead of empty `{}`.
+
+- **Bug 3 — No visibility into scan completion on Railway:** Added `self.pages_fetched` counter to `MarketScanner` (set at end of `_paginate()`). `_run_cycle()` now logs `"[Bot] Full scan complete: X pages, Y markets, Z signals (N HIGH, M CONFLICT)"` at INFO level after each full scan.
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
 All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.

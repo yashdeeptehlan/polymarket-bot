@@ -33,10 +33,11 @@ _PAGE_SIZE = 100
 
 class MarketScanner:
     def __init__(self):
-        self.scan_interval = int(os.getenv("SCAN_INTERVAL_SECONDS", 60))
-        self.min_liquidity = float(os.getenv("MIN_LIQUIDITY", 500))
-        self.min_days_out  = int(os.getenv("SCANNER_MIN_DAYS_OUT", 5))
-        self.max_pages     = int(os.getenv("SCAN_MAX_PAGES", 0))
+        self.scan_interval  = int(os.getenv("SCAN_INTERVAL_SECONDS", 60))
+        self.min_liquidity  = float(os.getenv("MIN_LIQUIDITY", 500))
+        self.min_days_out   = int(os.getenv("SCANNER_MIN_DAYS_OUT", 5))
+        self.max_pages      = int(os.getenv("SCAN_MAX_PAGES", 0))
+        self.pages_fetched  = 0   # pages fetched in the last scan() call
         self._session: aiohttp.ClientSession | None = None
 
     # ------------------------------------------------------------------
@@ -228,6 +229,7 @@ class MarketScanner:
                 break
             offset += _PAGE_SIZE
 
+        self.pages_fetched = pages_fetched
         return results
 
     @staticmethod

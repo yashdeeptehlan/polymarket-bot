@@ -57,7 +57,8 @@ _TRADE_LOG        = get_data_dir() / "paper_trades.jsonl"
 _SESSION_FILE     = get_data_dir() / "session.json"
 _STARTING_BALANCE = float(os.getenv("PAPER_BALANCE", "100.0"))
 
-_CACHE_TTL_SECONDS = 1800  # 30 minutes
+_CACHE_TTL_SECONDS  = 1800  # 30 minutes
+_PRICES_CACHE_TTL   = 60   # seconds — return cached prices if fresher than this
 
 
 # ---------------------------------------------------------------------------
@@ -73,6 +74,10 @@ _cache: dict = {
     "signal_count": 0,
     "timestamp": None,
 }
+
+# Prices cache — avoids a fresh network fetch on every ticker bar refresh
+_prices_cache:    dict             = {}
+_prices_cache_at: Optional[datetime] = None
 
 _scan_lock = asyncio.Lock()
 
@@ -366,11 +371,21 @@ def get_root():
 @router.get("/prices")
 async def get_prices():
     """Live spot prices + 24h change for the ticker bar (BTC, ETH, SOL, XRP, HYPE, Gold, Silver)."""
+    global _prices_cache, _prices_cache_at
+    now = datetime.now(timezone.utc)
+    # Return cached data if it's fresh enough — makes subsequent page loads instant
+    if _prices_cache and _prices_cache_at is not None:
+        age = (now - _prices_cache_at).total_seconds()
+        if age < _PRICES_CACHE_TTL:
+            return _prices_cache
     try:
         from src.pricer import get_ticker_prices  # lazy import — avoids startup hang
-        return await get_ticker_prices()
+        data = await get_ticker_prices()
+        _prices_cache    = data
+        _prices_cache_at = now
+        return data
     except Exception:
-        return {}
+        return _prices_cache  # return stale on error rather than empty
 
 
 @router.get("/health")
@@ -379,13 +394,24 @@ async def get_health():
     # Prefer bot's live state when private networking is configured
     bot_data = await _fetch_bot_internal("/internal/health")
     if bot_data and bot_data.get("status") is not None:
-        # Augment with cache/file metadata the bot doesn't track
-        cache_age = _cache_age_seconds()
+        # Normalize field names — bot snapshot uses "cycle" but frontend expects "cycles_run";
+        # also compute last_cycle_ago_seconds at request time (baked value would be stale).
+        cycles_run = bot_data.get("cycles_run") or bot_data.get("cycle", 0)
+        last_cycle_at  = bot_data.get("last_cycle_at")
+        last_cycle_ago: Optional[int] = None
+        if last_cycle_at:
+            try:
+                ts = datetime.fromisoformat(last_cycle_at)
+                last_cycle_ago = int((datetime.now(timezone.utc) - ts).total_seconds())
+            except ValueError:
+                pass
         return {
             **bot_data,
-            "cache_age_seconds": cache_age,
-            "data_source":       "bot_internal",
-            "halted":            bot_data.get("halted", False),
+            "cycles_run":             cycles_run,
+            "last_cycle_ago_seconds": last_cycle_ago,
+            "cache_age_seconds":      _cache_age_seconds(),
+            "data_source":            "bot_internal",
+            "halted":                 bot_data.get("halted", False),
         }
 
     positions = _load_open_positions()

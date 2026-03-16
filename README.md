@@ -123,7 +123,7 @@ cd frontend && npm install && npm run dev
 Open [http://localhost:3000](http://localhost:3000). The frontend proxies `/api` to the API.
 
 **Dashboard features:**
-- **Live ticker bar** — BTC, ETH, SOL, XRP, HYPE, Gold, Silver prices with 24h % change, refreshed every 30 seconds. Each asset links to TradingView.
+- **Live ticker bar** — BTC, ETH, SOL, XRP, HYPE, Gold, Silver prices with 24h % change, refreshed every 30 seconds. Prices cached server-side for 60 seconds — instant on subsequent loads. Each asset links to TradingView.
 - **Panel 1 — Bot Performance** — always visible. Win/loss, win rate, profit factor, best/worst trade, total P&L, avg hold duration, active since. AVG-DN badge.
 - **Panel 2 — Live Trades** — open positions with Category/Confidence/Entry/Current/P&L/Edge/End Date/Status (▲ WIN / ▼ LOSS / ● OPEN). Row coloring for wins/losses. Hidden when no positions.
 - **Panel 3 — Signals this cycle** — pending signals (excludes any already in an open position). Category column. CONFLICT badge pulses. ENDS column.

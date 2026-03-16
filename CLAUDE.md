@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Default trade size $1.0 flat (data-collection mode). Two-speed loop: 30-min full scan + 5-min position check. Averaging down gated by `AVERAGING_DOWN=false`. Category detection: CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER. Dashboard: 5 panels (BotPerformance / Live Trades / Signals / Portfolio stats / Trade History), all with category columns. Stop-loss configurable via `STOP_LOSS_THRESHOLD`. Telegram alerts. Railway private networking via `BOT_INTERNAL_URL`. SQLite state store at `/data/bot.db`. Persistent files use `get_data_dir()`. `SCAN_MAX_PAGES=0` (unlimited). See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Default trade size $1.0 flat (data-collection mode). Two-speed loop: 30-min full scan + 5-min position check. Averaging down gated by `AVERAGING_DOWN=false`. Category detection: CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER. Dashboard: 5 panels, category columns, prices cached (60s TTL). `get_health()` normalizes bot_internal field names so cycle count and last-cycle time display correctly. Scanner tracks `pages_fetched`; full scan logs completion with page/market/signal counts. See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 
@@ -68,9 +68,11 @@ Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Do
 
 **API standalone scan mode (Railway):** When no shared filesystem exists, `api.py` runs its own MarketScanner → SignalEngine scan on startup (via FastAPI lifespan) and every 30 minutes. The in-memory `_cache` dict holds serialized signals, cycle count, market count, and last scan timestamp. `GET /signals` returns `{"status": "scanning"}` if no cache exists yet; falls back to `signal_history.jsonl` in local dev. `GET /health` includes `cache_age_seconds` and `data_source: "cache" | "file" | "empty"`. Scanner and SignalEngine are lazy-imported inside `_run_scan()` to avoid startup hang.
 
-`GET /prices` — lazy-imports `pricer.get_ticker_prices()` at request time (not at startup). Returns `{asset: {price, change_24h}}` for BTC/ETH/SOL/XRP/HYPE/Gold/Silver. The lazy import is required: top-level import of pricer in api.py causes uvicorn to hang on startup (aiohttp + FastAPI interaction).
+`GET /prices` — lazy-imports `pricer.get_ticker_prices()` at request time (not at startup). Returns `{asset: {price, change_24h}}` for BTC/ETH/SOL/XRP/HYPE/Gold/Silver. Results are cached in-memory for 60 seconds (`_prices_cache`); stale cache returned on network error. The lazy import is required: top-level import of pricer in api.py causes uvicorn to hang on startup (aiohttp + FastAPI interaction).
 
 `GET /portfolio` — enriches positions with `current_price` (no_price or yes_price from in-memory cache or latest signal snapshot, matched by market_id) and `upnl = (current_price − entry_price) × shares`. If the position's market is not in the latest snapshot, both fields are null.
+
+`GET /health` (bot_internal path) — normalizes bot snapshot field names: `"cycle"` → `"cycles_run"`, computes `"last_cycle_ago_seconds"` from `"last_cycle_at"` at request time. This ensures StatusBar.jsx receives the expected fields regardless of which data source is used.
 
 **Dashboard components:**
 - `TickerBar.jsx` — sticky bar below header; 30s auto-refresh via separate `useEffect`; each asset links to TradingView.
