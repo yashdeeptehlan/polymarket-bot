@@ -1,16 +1,27 @@
 """
 notifier.py
 
-Optional Slack webhook notifications for CONFLICT signals.
+Telegram notifications for signals, trades, and cycle summaries.
 
-Set SLACK_WEBHOOK_URL in .env to enable. If unset, all functions are no-ops.
+Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env to enable.
+If either is unset, all functions are silent no-ops (log only).
 
-Usage (called by bot.py each cycle):
-    from src.notifier import notify_conflicts
-    await notify_conflicts(conflict_signals, cycle=3)
+Public API:
+    send_signal_alert(signal)
+        — CONFLICT or HIGH signal found this cycle
 
-Message format: one Slack message per cycle listing all CONFLICT signals,
-with question text, BUY direction, market price, and spot vs target %.
+    send_cycle_summary(cycle, market_count, signal_count, high_count,
+                       conflict_count, session_pnl)
+        — end-of-cycle digest
+
+    send_trade_alert(signal, size_usdc, shares)
+        — paper or live trade placed
+
+All functions are async, never raise, and handle missing credentials
+gracefully. Uses python-telegram-bot (v20+, async).
+
+Install:
+    pip install python-telegram-bot>=20.0
 """
 
 from __future__ import annotations
@@ -18,65 +29,149 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
-import aiohttp
 from loguru import logger
 
 if TYPE_CHECKING:
     from src.signals import Signal
 
-_TIMEOUT = aiohttp.ClientTimeout(total=10)
+
+# ---------------------------------------------------------------------------
+# Config helpers
+# ---------------------------------------------------------------------------
+
+def _bot_token() -> str | None:
+    return os.getenv("TELEGRAM_BOT_TOKEN") or None
 
 
-def _webhook_url() -> str | None:
-    return os.getenv("SLACK_WEBHOOK_URL") or None
+def _chat_id() -> str | None:
+    return os.getenv("TELEGRAM_CHAT_ID") or None
 
 
-def _build_payload(signals: list[Signal], cycle: int) -> dict:
-    """Build a Slack incoming-webhook JSON payload."""
-    lines = [f"*⚡ {len(signals)} CONFLICT signal(s) — Cycle {cycle}*"]
-    lines.append(
-        "_These markets may be mispriced: signal direction contradicts live spot price._"
-    )
-    lines.append("")
-    for s in signals:
-        pvt = (
-            f"  spot {s.price_vs_target:+.1%} vs target"
-            if s.price_vs_target is not None
-            else ""
-        )
-        lines.append(
-            f"• *BUY {s.signal_type.value}* @ {s.market_price:.3f}{pvt}\n"
-            f"  _{s.question[:120]}_"
-        )
-        if s.confidence_reason:
-            lines.append(f"  {s.confidence_reason}")
-    return {"text": "\n".join(lines)}
+def _configured() -> bool:
+    return bool(_bot_token() and _chat_id())
 
 
-async def notify_conflicts(signals: list[Signal], cycle: int) -> None:
+# ---------------------------------------------------------------------------
+# Internal send helper
+# ---------------------------------------------------------------------------
+
+async def _send(text: str) -> None:
     """
-    Post a Slack message listing all CONFLICT signals for this cycle.
-    No-op if SLACK_WEBHOOK_URL is not set or signals list is empty.
-    Logs a warning on HTTP errors but never raises.
+    Send a Telegram message. No-op if credentials aren't configured.
+    Parses HTML so callers can use <b>, <i>, <code> tags.
     """
-    if not signals:
+    token = _bot_token()
+    chat  = _chat_id()
+    if not token or not chat:
         return
-    url = _webhook_url()
-    if not url:
-        return
-
-    payload = _build_payload(signals, cycle)
     try:
-        async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
-            async with session.post(url, json=payload) as resp:
-                if resp.status != 200:
-                    text = await resp.text()
-                    logger.warning(
-                        f"[notifier] Slack webhook returned {resp.status}: {text[:200]}"
-                    )
-                else:
-                    logger.debug(
-                        f"[notifier] Sent Slack notification: {len(signals)} CONFLICT signal(s)"
-                    )
+        from telegram import Bot
+        from telegram.error import TelegramError
+        bot = Bot(token=token)
+        async with bot:
+            await bot.send_message(
+                chat_id=chat,
+                text=text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+    except ImportError:
+        logger.warning(
+            "[notifier] python-telegram-bot not installed — "
+            "run: pip install python-telegram-bot>=20.0"
+        )
     except Exception as exc:
-        logger.warning(f"[notifier] Slack notification failed: {exc}")
+        logger.warning(f"[notifier] Telegram send failed: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+async def send_signal_alert(signal: Signal) -> None:
+    """
+    Send a Telegram alert for a CONFLICT or HIGH confidence signal.
+    Skipped for MEDIUM / LOW to avoid noise.
+    """
+    from src.signals import Confidence
+
+    if signal.confidence not in (Confidence.CONFLICT, Confidence.HIGH):
+        return
+
+    if signal.confidence == Confidence.CONFLICT:
+        header = "⚡ <b>CONFLICT SIGNAL</b>"
+    else:
+        header = "🎯 <b>HIGH SIGNAL</b>"
+
+    pvt_line = ""
+    if signal.price_vs_target is not None:
+        pvt_line = f"\nSpot vs Target: <b>{signal.price_vs_target:+.1%}</b>"
+
+    reason_line = ""
+    if signal.confidence_reason:
+        reason_line = f"\n<i>{signal.confidence_reason}</i>"
+
+    poly_link = (
+        f"https://polymarket.com/search?q={_url_encode(signal.question)}"
+    )
+
+    text = (
+        f"{header}\n"
+        f"Market: {signal.question[:120]}\n"
+        f"Side: BUY {signal.signal_type.value} @ <code>{signal.market_price:.3f}</code>"
+        f"{pvt_line}\n"
+        f"Edge: <code>{signal.edge:+.4f}</code>"
+        f"{reason_line}\n"
+        f"→ <a href=\"{poly_link}\">Polymarket</a>"
+    )
+
+    await _send(text)
+
+
+async def send_cycle_summary(
+    cycle: int,
+    market_count: int,
+    signal_count: int,
+    high_count: int,
+    conflict_count: int,
+    session_pnl: float,
+) -> None:
+    """Send a brief end-of-cycle digest."""
+    pnl_str = f"{session_pnl:+.2f}"
+    pnl_tag = "🟢" if session_pnl >= 0 else "🔴"
+
+    text = (
+        f"📊 <b>Cycle {cycle} Complete</b>\n"
+        f"Markets: <b>{market_count:,}</b> | Signals: <b>{signal_count}</b>\n"
+        f"HIGH: <b>{high_count}</b> | CONFLICT: <b>{conflict_count}</b>\n"
+        f"{pnl_tag} Session P&amp;L: <b>${pnl_str}</b>"
+    )
+
+    await _send(text)
+
+
+async def send_trade_alert(signal: Signal, size_usdc: float, shares: float) -> None:
+    """Send a Telegram alert when a trade is placed (paper or live)."""
+    poly_link = (
+        f"https://polymarket.com/search?q={_url_encode(signal.question)}"
+    )
+
+    text = (
+        f"📈 <b>PAPER TRADE PLACED</b>\n"
+        f"BUY {signal.signal_type.value} @ <code>{signal.market_price:.3f}</code>\n"
+        f"Market: {signal.question[:100]}\n"
+        f"Size: <b>${size_usdc:.2f}</b> | Shares: <code>{shares:.4f}</code>\n"
+        f"Confidence: <b>{signal.confidence.value}</b>\n"
+        f"→ <a href=\"{poly_link}\">Polymarket</a>"
+    )
+
+    await _send(text)
+
+
+# ---------------------------------------------------------------------------
+# URL encoding helper (no extra dependency)
+# ---------------------------------------------------------------------------
+
+def _url_encode(text: str) -> str:
+    from urllib.parse import quote
+    return quote(text, safe="")

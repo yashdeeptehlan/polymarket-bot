@@ -62,7 +62,7 @@ None. All YELLOW items addressed.
 | G3 | ~~No health check / liveness endpoint~~ — GET /health added in dashboard API |
 | ~~G4~~ | ~~No CONFLICT signal notifications~~ — **fixed 2026-03-16**: `src/notifier.py` posts to `SLACK_WEBHOOK_URL` (Slack incoming webhook) when CONFLICT signals are found each cycle; no-op if env var unset |
 | ~~G5~~ | ~~`_classify()` `active=False, closed=False` edge case~~ — **fixed 2026-03-16**: WIN/LOSS now take priority over CLOSED so inactive markets with definitive prices show correct outcome |
-| G6 | No live trading implementation (entire real-money path is a stub) |
+| G6 | Live trading structure in place (`src/live_trade.py`, gated by `LIVE_TRADE=true`); CLOB execution is stubbed with TODO comments until API keys are configured and tested |
 
 ---
 
@@ -95,6 +95,23 @@ All 74 tests still pass.
 **Fix:** `api.py` now runs its own MarketScanner → SignalEngine scan cycle and caches results in memory (TTL 30 minutes). On startup, a background scan fires via FastAPI lifespan. GET /signals returns `{"status": "scanning"}` if no cache exists yet, falls back to `signal_history.jsonl` if present (local dev), and triggers a background refresh when stale. GET /health now includes `cache_age_seconds` and `data_source: "cache" | "file" | "empty"`. Scanner and SignalEngine are lazy-imported to avoid startup hang.
 
 All 74 tests still pass.
+
+### G6 structure + Telegram notifications (2026-03-16)
+
+**G6 — Live trading structure:**
+- New `src/live_trade.py`: mirrors `PaperTrader` interface (`execute`, `close_position`, `summary`, `halted`, `session_pnl`). Gated by `LIVE_TRADE=true` env var. When false (default): logs what it would have placed, returns False. When true + valid credentials: reaches CLOB execution path (stubbed with clear TODO comments referencing `py-clob-client`). Credential check in `__init__` auto-disables live if any of `POLYMARKET_API_KEY/SECRET/PASSPHRASE/WALLET_ADDRESS` are missing.
+- `bot.py` swaps in `LiveTrader` when `LIVE_TRADE=true`; `self.trader` is the active trader; `self.paper_trader` kept as alias.
+- `LIVE_TRADE=false` added to `.env.example`; `POLYMARKET_CHAIN_ID` env var.
+- `py-clob-client>=0.17.0` added to `requirements.txt`.
+
+**G4 replaced → Telegram notifications:**
+- `src/notifier.py` rewritten to use `python-telegram-bot>=20.0`.
+- `send_signal_alert(signal)` — CONFLICT or HIGH only; includes market link.
+- `send_cycle_summary(cycle, market_count, signal_count, high_count, conflict_count, session_pnl)` — end-of-cycle digest.
+- `send_trade_alert(signal, size_usdc, shares)` — when trade placed.
+- All functions are async no-ops when `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` unset.
+- `bot._run_cycle()` wires all three calls: `send_signal_alert` per CONFLICT/HIGH, `send_trade_alert` per placed trade, `send_cycle_summary` every cycle.
+- `python-telegram-bot>=20.0` added to `requirements.txt`.
 
 ### G4 — CONFLICT notifications (2026-03-16)
 

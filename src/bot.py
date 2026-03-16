@@ -35,7 +35,8 @@ import aiohttp
 from dotenv import load_dotenv
 from loguru import logger
 
-from .notifier import notify_conflicts
+from .live_trade import LiveTrader
+from .notifier import send_cycle_summary, send_signal_alert, send_trade_alert
 from .paper_trade import PaperTrader
 from .scanner import MarketScanner
 from .signals import Confidence, Signal, SignalEngine
@@ -117,11 +118,17 @@ class Bot:
     def __init__(self):
         self._cycle_interval = int(os.getenv("CYCLE_INTERVAL_MINUTES", 30))
         self._paper_mode     = os.getenv("PAPER_TRADE", "true").lower() == "true"
+        self._live_mode      = os.getenv("LIVE_TRADE", "false").lower() == "true"
         self.scanner         = MarketScanner()
         self.signal_engine   = SignalEngine()
-        self.paper_trader    = PaperTrader()
-        self._stop_event     = asyncio.Event()
-        self._cycle          = 0
+        # Select trader: live (gated by LIVE_TRADE=true) or paper (default)
+        self.trader: PaperTrader | LiveTrader = (
+            LiveTrader() if self._live_mode else PaperTrader()
+        )
+        # paper_trader alias kept for backward-compat with _close_resolved_positions
+        self.paper_trader = self.trader
+        self._stop_event  = asyncio.Event()
+        self._cycle       = 0
 
     # ------------------------------------------------------------------
     # Auto-close resolved positions
@@ -217,25 +224,32 @@ class Bot:
         # 5. Persist signal history
         await _append_signal_history(self._cycle, ts, signals, len(markets))
 
-        # 6. Optional: paper trade — HIGH confidence only, max 3 per cycle,
-        #    skip markets already held
+        # 6. Trade — HIGH confidence only, max 3 per cycle, skip markets already held
+        #    Uses self.trader (PaperTrader or LiveTrader depending on LIVE_TRADE flag)
         placed = 0
-        if self._paper_mode and not self.paper_trader.halted:
+        trading_active = (self._paper_mode or self._live_mode) and not self.trader.halted
+        if trading_active:
             for sig in signals:
                 if placed >= 3:
                     break
-                if self.paper_trader.halted:
+                if self.trader.halted:
                     break
                 if sig.confidence != Confidence.HIGH:
                     continue
-                if sig.market_id in self.paper_trader.positions:
+                if sig.market_id in self.trader.positions:
                     logger.debug(f"[Bot] Skipping {sig.market_id} — position already open")
                     continue
-                if await self.paper_trader.execute(sig):
+                if await self.trader.execute(sig):
                     placed += 1
+                    await send_trade_alert(sig, sig.recommended_size, sig.recommended_size / sig.market_price)
 
         # 7. Console summary line
-        mode_note = f" | {placed} placed" if self._paper_mode else " | observe only"
+        if self._live_mode:
+            mode_note = f" | {placed} live orders"
+        elif self._paper_mode:
+            mode_note = f" | {placed} placed"
+        else:
+            mode_note = " | observe only"
         if auto_closed:
             mode_note += f" | {auto_closed} auto-closed"
         print(
@@ -248,15 +262,15 @@ class Bot:
             f"  [{cycle_start.strftime('%H:%M UTC')}]"
         )
 
-        # 8. Show CONFLICT signals prominently if any found; send Slack notification
+        # 8. Show CONFLICT/HIGH signals prominently; send Telegram alerts
         conflicts = [s for s in signals if s.confidence == Confidence.CONFLICT]
         if conflicts:
             print(f"\n  ◀ {len(conflicts)} CONFLICT signal(s) this cycle:")
             for s in conflicts:
                 print(s.pretty())
-            await notify_conflicts(conflicts, self._cycle)
+                await send_signal_alert(s)
         elif signals:
-            # Show top 3 quietly
+            # Show top 3 quietly; send Telegram alert for HIGH signals
             print(f"\n  Top signals:")
             for s in signals[:3]:
                 pvt = f" | spot {s.price_vs_target:+.1%} vs target" if s.price_vs_target is not None else ""
@@ -264,6 +278,18 @@ class Bot:
                     f"    [{s.confidence.value:<8}] BUY {s.signal_type.value} "
                     f"@ {s.market_price:.3f}{pvt} — {s.question[:60]}"
                 )
+                await send_signal_alert(s)  # no-op for MEDIUM/LOW
+
+        # 9. Telegram cycle summary
+        session_pnl = self.trader.session_pnl if hasattr(self.trader, "session_pnl") else 0.0
+        await send_cycle_summary(
+            cycle=self._cycle,
+            market_count=len(markets),
+            signal_count=len(signals),
+            high_count=n_high,
+            conflict_count=n_conflict,
+            session_pnl=session_pnl,
+        )
         print()
 
     # ------------------------------------------------------------------
@@ -271,7 +297,12 @@ class Bot:
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
-        mode = "PAPER TRADE" if self._paper_mode else "OBSERVE"
+        if self._live_mode:
+            mode = "LIVE TRADE"
+        elif self._paper_mode:
+            mode = "PAPER TRADE"
+        else:
+            mode = "OBSERVE"
         logger.info(
             f"[Bot] Starting in {mode} mode. "
             f"Cycle interval: {self._cycle_interval}m. "
