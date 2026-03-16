@@ -88,9 +88,17 @@ None. All YELLOW items addressed.
 
 All 74 tests still pass.
 
+### API standalone scan mode (2026-03-16)
+
+**Problem:** Bot and API run as separate Railway services with separate filesystems. API always saw empty log files.
+
+**Fix:** `api.py` now runs its own MarketScanner → SignalEngine scan cycle and caches results in memory (TTL 30 minutes). On startup, a background scan fires via FastAPI lifespan. GET /signals returns `{"status": "scanning"}` if no cache exists yet, falls back to `signal_history.jsonl` if present (local dev), and triggers a background refresh when stale. GET /health now includes `cache_age_seconds` and `data_source: "cache" | "file" | "empty"`. Scanner and SignalEngine are lazy-imported to avoid startup hang.
+
+All 74 tests still pass.
+
 ### Health: 🟢 GREEN (paper trading)
 
-All RED and YELLOW items addressed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, and visual confidence indicators. Not for real money (no live trading implementation); safe for extended paper trading and dashboard use.
+All RED and YELLOW items addressed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, and visual confidence indicators. API now self-sufficient on Railway (no shared filesystem needed). Not for real money (no live trading implementation); safe for extended paper trading and dashboard use.
 
 ---
 

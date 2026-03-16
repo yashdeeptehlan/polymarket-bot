@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-14):** All RED and YELLOW audit items are done. Health: GREEN for paper trading. Dashboard redesigned as trading terminal: live ticker bar (BTC/ETH/SOL/XRP/HYPE/Gold/Silver via `GET /prices`, 30s refresh, TradingView links), portfolio P&L columns (current_price + upnl from signal snapshot), confidence badge glows, CONFLICT pulse animation, sparklines in stat cards. `/prices` uses lazy import of `pricer.get_ticker_prices()` to avoid uvicorn startup hang. Optional next: G4 (CONFLICT notifications), G6 (live trading), tests for sizing. See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED and YELLOW audit items are done. Health: GREEN for paper trading. Dashboard redesigned as trading terminal: live ticker bar (BTC/ETH/SOL/XRP/HYPE/Gold/Silver via `GET /prices`, 30s refresh, TradingView links), portfolio P&L columns (current_price + upnl from signal snapshot), confidence badge glows, CONFLICT pulse animation, sparklines in stat cards. API now self-sufficient on Railway — runs its own MarketScanner → SignalEngine scan cycle with 30-min in-memory cache (no shared filesystem needed). Optional next: G4 (CONFLICT notifications), G6 (live trading), tests for sizing. See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 
@@ -56,13 +56,15 @@ PaperTrader.execute()         ← paper trades (size from SIGNAL_SIZE or SIGNAL_
 
 ### Dashboard (API + frontend)
 
-The dashboard is read-only: `src/api.py` (FastAPI) and the React app in `frontend/` read from the same log files (`signal_history.jsonl`, `paper_trades.jsonl`, `session.json`). They do not start or stop the bot.
+The dashboard is read-only: `src/api.py` (FastAPI) and the React app in `frontend/` read signals from an in-memory cache or log files, and portfolio/session data from `paper_trades.jsonl` / `session.json`. They do not start or stop the bot.
 
 Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Docker, nginx in the frontend container proxies `/api/` to the API service.
 
+**API standalone scan mode (Railway):** When no shared filesystem exists, `api.py` runs its own MarketScanner → SignalEngine scan on startup (via FastAPI lifespan) and every 30 minutes. The in-memory `_cache` dict holds serialized signals, cycle count, market count, and last scan timestamp. `GET /signals` returns `{"status": "scanning"}` if no cache exists yet; falls back to `signal_history.jsonl` in local dev. `GET /health` includes `cache_age_seconds` and `data_source: "cache" | "file" | "empty"`. Scanner and SignalEngine are lazy-imported inside `_run_scan()` to avoid startup hang.
+
 `GET /prices` — lazy-imports `pricer.get_ticker_prices()` at request time (not at startup). Returns `{asset: {price, change_24h}}` for BTC/ETH/SOL/XRP/HYPE/Gold/Silver. The lazy import is required: top-level import of pricer in api.py causes uvicorn to hang on startup (aiohttp + FastAPI interaction).
 
-`GET /portfolio` — now enriches positions with `current_price` (no_price or yes_price from the latest signal snapshot, matched by market_id) and `upnl = (current_price − entry_price) × shares`. If the position's market is not in the latest snapshot, both fields are null.
+`GET /portfolio` — enriches positions with `current_price` (no_price or yes_price from in-memory cache or latest signal snapshot, matched by market_id) and `upnl = (current_price − entry_price) × shares`. If the position's market is not in the latest snapshot, both fields are null.
 
 **Dashboard components:**
 - `TickerBar.jsx` — sticky bar below header; 30s auto-refresh via separate `useEffect`; each asset links to TradingView.

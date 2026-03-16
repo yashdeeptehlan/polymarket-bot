@@ -4,9 +4,16 @@ api.py
 Read-only FastAPI dashboard backend.
 
 Endpoints:
-  GET /signals   — last cycle's top signals from logs/signal_history.jsonl
+  GET /signals   — last cycle's top signals (from cache or live scan)
   GET /portfolio — open positions and P&L from logs/paper_trades.jsonl
   GET /health    — bot status, last cycle time, summary metrics
+  GET /prices    — live spot prices + 24h change for the ticker bar
+
+When running on Railway (no shared filesystem with the bot service), the API
+runs its own in-memory scan cycle. Cache TTL is 30 minutes. On startup a
+background scan fires immediately. If a request arrives before the first scan
+completes, /signals returns {"status": "scanning"} and /health reflects the
+empty-cache state.
 
 All endpoints are read-only — no state modification.
 
@@ -19,8 +26,10 @@ In Docker:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -38,7 +47,116 @@ _TRADE_LOG      = Path("logs/paper_trades.jsonl")
 _SESSION_FILE   = Path("logs/session.json")
 _STARTING_BALANCE = float(os.getenv("PAPER_BALANCE", "100.0"))
 
-app = FastAPI(title="Polymarket Bot Dashboard", version="1.0.0")
+_CACHE_TTL_SECONDS = 1800  # 30 minutes
+
+
+# ---------------------------------------------------------------------------
+# In-memory scan cache
+# ---------------------------------------------------------------------------
+
+_cache: dict = {
+    "signals":   None,   # list[dict] — serialized signals from last scan
+    "last_scan": None,   # datetime (UTC) of last successful scan
+    "scanning":  False,  # True while a background scan is in-flight
+    "cycle":     0,
+    "market_count": 0,
+    "signal_count": 0,
+    "timestamp": None,
+}
+
+_scan_lock = asyncio.Lock()
+
+
+def _cache_age_seconds() -> Optional[int]:
+    """Seconds since last successful scan, or None if never scanned."""
+    if _cache["last_scan"] is None:
+        return None
+    return int((datetime.now(timezone.utc) - _cache["last_scan"]).total_seconds())
+
+
+def _cache_is_fresh() -> bool:
+    age = _cache_age_seconds()
+    return age is not None and age < _CACHE_TTL_SECONDS
+
+
+async def _run_scan() -> None:
+    """
+    Run one MarketScanner → SignalEngine cycle and populate _cache.
+    Skipped if a scan is already in progress.
+    """
+    async with _scan_lock:
+        if _cache["scanning"]:
+            return
+        _cache["scanning"] = True
+
+    try:
+        # Lazy imports — top-level imports of scanner/signals cause startup hangs
+        # on some environments (aiohttp + FastAPI event-loop interaction).
+        from src.scanner import MarketScanner
+        from src.signals import SignalEngine
+
+        scanner = MarketScanner()
+        engine  = SignalEngine()
+
+        markets = await scanner.scan()
+        signals = await engine.evaluate_all(markets)
+
+        now = datetime.now(timezone.utc).isoformat()
+        serialized = [
+            {
+                "market_id":        s.market_id,
+                "question":         s.question,
+                "signal_type":      s.signal_type.value,
+                "yes_price":        s.yes_price,
+                "no_price":         s.no_price,
+                "market_price":     s.market_price,
+                "edge":             s.edge,
+                "recommended_size": s.recommended_size,
+                "reason":           s.reason,
+                "confidence":       s.confidence.value,
+                "confidence_reason": s.confidence_reason,
+                "price_vs_target":  s.price_vs_target,
+            }
+            for s in signals
+        ]
+
+        _cache["signals"]      = serialized
+        _cache["last_scan"]    = datetime.now(timezone.utc)
+        _cache["cycle"]        = (_cache["cycle"] or 0) + 1
+        _cache["market_count"] = len(markets)
+        _cache["signal_count"] = len(serialized)
+        _cache["timestamp"]    = now
+
+    except Exception as exc:
+        # Log but don't crash — stale cache stays usable
+        from loguru import logger
+        logger.warning(f"[API] Background scan failed: {exc}")
+    finally:
+        async with _scan_lock:
+            _cache["scanning"] = False
+
+
+def _trigger_background_scan() -> None:
+    """Fire-and-forget background scan (safe to call from sync or async context)."""
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            asyncio.create_task(_run_scan())
+    except RuntimeError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# FastAPI lifespan — kick off first scan on startup
+# ---------------------------------------------------------------------------
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    asyncio.create_task(_run_scan())
+    yield
+
+
+app = FastAPI(title="Polymarket Bot Dashboard", version="1.0.0", lifespan=lifespan)
 
 # CORS — allow all origins so the React dev server can call the API directly
 # when not using the Vite proxy
@@ -55,7 +173,7 @@ router = APIRouter(prefix="/api")
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# Internal helpers (file-based, used when log files exist locally)
 # ---------------------------------------------------------------------------
 
 def _read_last_jsonl_line(path: Path) -> Optional[dict]:
@@ -143,8 +261,23 @@ def _load_session() -> dict:
     return {"session_pnl": 0.0}
 
 
+def _get_current_prices_from_cache() -> dict[str, dict]:
+    """Get current yes/no prices from the in-memory cache, keyed by market_id."""
+    signals = _cache.get("signals") or []
+    return {
+        s["market_id"]: {"yes_price": s.get("yes_price"), "no_price": s.get("no_price")}
+        for s in signals
+        if s.get("market_id")
+    }
+
+
 def _get_current_prices_from_signals() -> dict[str, dict]:
-    """Get current yes/no prices from the latest signal snapshot, keyed by market_id."""
+    """
+    Get current yes/no prices keyed by market_id.
+    Prefers in-memory cache; falls back to signal_history.jsonl if present.
+    """
+    if _cache.get("signals"):
+        return _get_current_prices_from_cache()
     last = _read_last_jsonl_line(_SIGNAL_HISTORY)
     if not last:
         return {}
@@ -182,43 +315,55 @@ async def get_prices():
 @router.get("/health")
 def get_health():
     """Bot liveness and summary metrics."""
-    last = _read_last_jsonl_line(_SIGNAL_HISTORY)
-    session   = _load_session()
     positions = _load_open_positions()
+    session   = _load_session()
 
-    last_cycle_at     = None
-    last_cycle_ago    = None
-    cycles_run        = 0
-    market_count      = 0
-    signal_count      = 0
-    conflict_count    = 0
-    high_count        = 0
+    # Prefer in-memory cache; fall back to signal_history.jsonl
+    if _cache.get("signals") is not None:
+        signals        = _cache["signals"]
+        last_cycle_at  = _cache.get("timestamp")
+        cycles_run     = _cache.get("cycle", 0)
+        market_count   = _cache.get("market_count", 0)
+        signal_count   = _cache.get("signal_count", 0)
+        data_source    = "cache"
+    else:
+        last = _read_last_jsonl_line(_SIGNAL_HISTORY)
+        if last:
+            signals       = last.get("signals", [])
+            last_cycle_at = last.get("timestamp")
+            cycles_run    = last.get("cycle", 0)
+            market_count  = last.get("market_count", 0)
+            signal_count  = last.get("signal_count", 0)
+            data_source   = "file"
+        else:
+            signals       = []
+            last_cycle_at = None
+            cycles_run    = 0
+            market_count  = 0
+            signal_count  = 0
+            data_source   = "empty"
 
-    if last:
-        last_cycle_at  = last.get("timestamp")
-        cycles_run     = last.get("cycle", 0)
-        market_count   = last.get("market_count", 0)
-        signal_count   = last.get("signal_count", 0)
-        signals        = last.get("signals", [])
-        conflict_count = sum(1 for s in signals if s.get("confidence") == "CONFLICT")
-        high_count     = sum(1 for s in signals if s.get("confidence") == "HIGH")
+    conflict_count = sum(1 for s in signals if s.get("confidence") == "CONFLICT")
+    high_count     = sum(1 for s in signals if s.get("confidence") == "HIGH")
 
-        if last_cycle_at:
-            try:
-                ts = datetime.fromisoformat(last_cycle_at)
-                last_cycle_ago = int((datetime.now(timezone.utc) - ts).total_seconds())
-            except ValueError:
-                pass
+    last_cycle_ago = None
+    if last_cycle_at:
+        try:
+            ts = datetime.fromisoformat(last_cycle_at)
+            last_cycle_ago = int((datetime.now(timezone.utc) - ts).total_seconds())
+        except ValueError:
+            pass
 
     # "running" if last cycle was within 90 minutes (3× default 30m interval)
     if last_cycle_ago is None:
-        status = "unknown"
+        status = "scanning" if _cache["scanning"] else "unknown"
     elif last_cycle_ago < 5400:
         status = "running"
     else:
         status = "stale"
 
     session_pnl = session.get("session_pnl", 0.0)
+    cache_age   = _cache_age_seconds()
 
     return {
         "status":               status,
@@ -232,36 +377,61 @@ def get_health():
         "open_positions":       len(positions),
         "session_pnl":          session_pnl,
         "halted":               session_pnl <= -10.0,
+        "cache_age_seconds":    cache_age,
+        "data_source":          data_source,
     }
 
 
 @router.get("/signals")
-def get_signals():
+async def get_signals():
     """Last cycle's top signals, sorted CONFLICT → HIGH → MEDIUM → LOW."""
-    last = _read_last_jsonl_line(_SIGNAL_HISTORY)
-    if not last:
+    # If cache is fresh, return it immediately
+    if _cache_is_fresh() and _cache.get("signals") is not None:
         return {
-            "cycle": 0,
-            "timestamp": None,
-            "market_count": 0,
-            "signal_count": 0,
-            "signals": [],
+            "cycle":        _cache["cycle"],
+            "timestamp":    _cache["timestamp"],
+            "market_count": _cache["market_count"],
+            "signal_count": _cache["signal_count"],
+            "signals":      _cache["signals"],
+            "data_source":  "cache",
         }
+
+    # Fall back to log file if present
+    last = _read_last_jsonl_line(_SIGNAL_HISTORY)
+    if last:
+        # Trigger a background refresh if cache is stale (but file data is usable now)
+        if not _cache["scanning"]:
+            _trigger_background_scan()
+        return {
+            "cycle":        last.get("cycle", 0),
+            "timestamp":    last.get("timestamp"),
+            "market_count": last.get("market_count", 0),
+            "signal_count": last.get("signal_count", 0),
+            "signals":      last.get("signals", []),
+            "data_source":  "file",
+        }
+
+    # No data anywhere — trigger a scan if not already running
+    if not _cache["scanning"]:
+        _trigger_background_scan()
+
     return {
-        "cycle":        last.get("cycle", 0),
-        "timestamp":    last.get("timestamp"),
-        "market_count": last.get("market_count", 0),
-        "signal_count": last.get("signal_count", 0),
-        "signals":      last.get("signals", []),
+        "cycle":        0,
+        "timestamp":    None,
+        "market_count": 0,
+        "signal_count": 0,
+        "signals":      [],
+        "status":       "scanning",
+        "data_source":  "empty",
     }
 
 
 @router.get("/portfolio")
 def get_portfolio():
     """Open positions, balance, and session P&L."""
-    positions = _load_open_positions()
-    balance   = _compute_balance()
-    session   = _load_session()
+    positions   = _load_open_positions()
+    balance     = _compute_balance()
+    session     = _load_session()
     session_pnl = session.get("session_pnl", 0.0)
 
     signal_prices = _get_current_prices_from_signals()

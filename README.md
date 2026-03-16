@@ -104,7 +104,7 @@ python -m pytest tests/ -v
 
 ## Dashboard (read-only)
 
-The dashboard shows the last cycle’s signals, open positions, balance, and bot status. It reads from the same log files the bot writes; it does not start or stop the bot.
+The dashboard shows the last cycle’s signals, open positions, balance, and bot status. When deployed on Railway (separate services, no shared filesystem), the API runs its own MarketScanner → SignalEngine scan cycle and caches results in memory (30-minute TTL). When running locally alongside the bot, it reads from the same log files the bot writes. It does not start or stop the bot.
 
 **Run locally (from repo root):**
 
