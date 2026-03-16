@@ -289,3 +289,13 @@ def get_portfolio():
         "halted":           session_pnl <= -10.0,
         "positions":        positions_out,
     }
+
+
+# ---------------------------------------------------------------------------
+# Entry point — used when running `python -m src.api` directly (e.g. Railway)
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run("src.api:app", host="0.0.0.0", port=port)
