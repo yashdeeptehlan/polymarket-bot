@@ -241,7 +241,12 @@ class Bot:
                     continue
                 if await self.trader.execute(sig):
                     placed += 1
-                    await send_trade_alert(sig, sig.recommended_size, sig.recommended_size / sig.market_price)
+                    await send_trade_alert(
+                        sig,
+                        side=sig.signal_type.value,
+                        price=sig.market_price,
+                        size=sig.recommended_size,
+                    )
 
         # 7. Console summary line
         if self._live_mode:
@@ -262,7 +267,7 @@ class Bot:
             f"  [{cycle_start.strftime('%H:%M UTC')}]"
         )
 
-        # 8. Show CONFLICT/HIGH signals prominently; send Telegram alerts
+        # 8. Show CONFLICT signals prominently; send Telegram alert per conflict
         conflicts = [s for s in signals if s.confidence == Confidence.CONFLICT]
         if conflicts:
             print(f"\n  ◀ {len(conflicts)} CONFLICT signal(s) this cycle:")
@@ -270,7 +275,7 @@ class Bot:
                 print(s.pretty())
                 await send_signal_alert(s)
         elif signals:
-            # Show top 3 quietly; send Telegram alert for HIGH signals
+            # Show top 3 quietly (no Telegram alert for HIGH/MEDIUM/LOW)
             print(f"\n  Top signals:")
             for s in signals[:3]:
                 pvt = f" | spot {s.price_vs_target:+.1%} vs target" if s.price_vs_target is not None else ""
@@ -278,9 +283,8 @@ class Bot:
                     f"    [{s.confidence.value:<8}] BUY {s.signal_type.value} "
                     f"@ {s.market_price:.3f}{pvt} — {s.question[:60]}"
                 )
-                await send_signal_alert(s)  # no-op for MEDIUM/LOW
 
-        # 9. Telegram cycle summary
+        # 9. Telegram cycle summary (only on conflict or every 10th cycle)
         session_pnl = self.trader.session_pnl if hasattr(self.trader, "session_pnl") else 0.0
         await send_cycle_summary(
             cycle=self._cycle,

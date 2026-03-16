@@ -4,18 +4,18 @@ notifier.py
 Telegram notifications for signals, trades, and cycle summaries.
 
 Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env to enable.
-If either is unset, all functions are silent no-ops (log only).
+If either is unset, all functions are silent no-ops (log warning once).
 
 Public API:
     send_signal_alert(signal)
-        — CONFLICT or HIGH signal found this cycle
+        — CONFLICT signals only (HIGH/MEDIUM/LOW are skipped)
 
-    send_cycle_summary(cycle, market_count, signal_count, high_count,
-                       conflict_count, session_pnl)
-        — end-of-cycle digest
-
-    send_trade_alert(signal, size_usdc, shares)
+    send_trade_alert(signal, side, price, size)
         — paper or live trade placed
+
+    send_cycle_summary(cycle, market_count, signal_count,
+                       high_count, conflict_count, session_pnl)
+        — digest sent only when conflict_count > 0 OR cycle % 10 == 0
 
 All functions are async, never raise, and handle missing credentials
 gracefully. Uses python-telegram-bot (v20+, async).
@@ -34,6 +34,8 @@ from loguru import logger
 if TYPE_CHECKING:
     from src.signals import Signal
 
+_warned_unconfigured = False
+
 
 # ---------------------------------------------------------------------------
 # Config helpers
@@ -47,10 +49,6 @@ def _chat_id() -> str | None:
     return os.getenv("TELEGRAM_CHAT_ID") or None
 
 
-def _configured() -> bool:
-    return bool(_bot_token() and _chat_id())
-
-
 # ---------------------------------------------------------------------------
 # Internal send helper
 # ---------------------------------------------------------------------------
@@ -59,14 +57,21 @@ async def _send(text: str) -> None:
     """
     Send a Telegram message. No-op if credentials aren't configured.
     Parses HTML so callers can use <b>, <i>, <code> tags.
+    Logs a warning once if credentials are missing, then stays silent.
     """
+    global _warned_unconfigured
     token = _bot_token()
     chat  = _chat_id()
     if not token or not chat:
+        if not _warned_unconfigured:
+            logger.warning(
+                "[notifier] TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set — "
+                "notifications disabled. Set both in .env to enable."
+            )
+            _warned_unconfigured = True
         return
     try:
         from telegram import Bot
-        from telegram.error import TelegramError
         bot = Bot(token=token)
         async with bot:
             await bot.send_message(
@@ -90,39 +95,40 @@ async def _send(text: str) -> None:
 
 async def send_signal_alert(signal: Signal) -> None:
     """
-    Send a Telegram alert for a CONFLICT or HIGH confidence signal.
-    Skipped for MEDIUM / LOW to avoid noise.
+    Send a Telegram alert for CONFLICT signals only.
+    HIGH/MEDIUM/LOW are intentionally skipped to reduce noise.
     """
     from src.signals import Confidence
 
-    if signal.confidence not in (Confidence.CONFLICT, Confidence.HIGH):
+    if signal.confidence != Confidence.CONFLICT:
         return
 
-    if signal.confidence == Confidence.CONFLICT:
-        header = "⚡ <b>CONFLICT SIGNAL</b>"
-    else:
-        header = "🎯 <b>HIGH SIGNAL</b>"
-
-    pvt_line = ""
-    if signal.price_vs_target is not None:
-        pvt_line = f"\nSpot vs Target: <b>{signal.price_vs_target:+.1%}</b>"
-
-    reason_line = ""
-    if signal.confidence_reason:
-        reason_line = f"\n<i>{signal.confidence_reason}</i>"
-
-    poly_link = (
-        f"https://polymarket.com/search?q={_url_encode(signal.question)}"
+    pvt_line = (
+        f"{signal.price_vs_target:+.1%}"
+        if signal.price_vs_target is not None
+        else "N/A"
     )
+    poly_link = f"https://polymarket.com/search?q={_url_encode(signal.question)}"
 
     text = (
-        f"{header}\n"
-        f"Market: {signal.question[:120]}\n"
-        f"Side: BUY {signal.signal_type.value} @ <code>{signal.market_price:.3f}</code>"
-        f"{pvt_line}\n"
-        f"Edge: <code>{signal.edge:+.4f}</code>"
-        f"{reason_line}\n"
-        f"→ <a href=\"{poly_link}\">Polymarket</a>"
+        f"🚨 <b>CONFLICT SIGNAL DETECTED</b>\n"
+        f"{signal.question}\n"
+        f"Side: BUY {signal.signal_type.value} @ <code>{signal.market_price:.3f}</code>\n"
+        f"Spot vs Target: <b>{pvt_line}</b>\n"
+        f"Edge: <code>{signal.edge:+.4f}</code>\n"
+        f"🔗 <a href=\"{poly_link}\">{poly_link}</a>"
+    )
+
+    await _send(text)
+
+
+async def send_trade_alert(signal: Signal, side: str, price: float, size: float) -> None:
+    """Send a Telegram alert when a trade is placed (paper or live)."""
+    text = (
+        f"📈 <b>PAPER TRADE PLACED</b>\n"
+        f"{signal.question}\n"
+        f"BUY {side} @ <code>{price:.3f}</code> | Size: <b>${size:.2f}</b>\n"
+        f"Confidence: <b>{signal.confidence.value}</b>"
     )
 
     await _send(text)
@@ -136,33 +142,19 @@ async def send_cycle_summary(
     conflict_count: int,
     session_pnl: float,
 ) -> None:
-    """Send a brief end-of-cycle digest."""
-    pnl_str = f"{session_pnl:+.2f}"
+    """
+    Send a cycle digest. Only fires when:
+      - conflict_count > 0  (always want to know about conflicts), or
+      - cycle % 10 == 0     (periodic heartbeat every 10 cycles)
+    """
+    if conflict_count == 0 and cycle % 10 != 0:
+        return
+
     pnl_tag = "🟢" if session_pnl >= 0 else "🔴"
-
     text = (
-        f"📊 <b>Cycle {cycle} Complete</b>\n"
-        f"Markets: <b>{market_count:,}</b> | Signals: <b>{signal_count}</b>\n"
-        f"HIGH: <b>{high_count}</b> | CONFLICT: <b>{conflict_count}</b>\n"
-        f"{pnl_tag} Session P&amp;L: <b>${pnl_str}</b>"
-    )
-
-    await _send(text)
-
-
-async def send_trade_alert(signal: Signal, size_usdc: float, shares: float) -> None:
-    """Send a Telegram alert when a trade is placed (paper or live)."""
-    poly_link = (
-        f"https://polymarket.com/search?q={_url_encode(signal.question)}"
-    )
-
-    text = (
-        f"📈 <b>PAPER TRADE PLACED</b>\n"
-        f"BUY {signal.signal_type.value} @ <code>{signal.market_price:.3f}</code>\n"
-        f"Market: {signal.question[:100]}\n"
-        f"Size: <b>${size_usdc:.2f}</b> | Shares: <code>{shares:.4f}</code>\n"
-        f"Confidence: <b>{signal.confidence.value}</b>\n"
-        f"→ <a href=\"{poly_link}\">Polymarket</a>"
+        f"📊 <b>Cycle {cycle}</b> | {market_count:,} markets\n"
+        f"Signals: <b>{signal_count}</b> | HIGH: <b>{high_count}</b> | CONFLICT: <b>{conflict_count}</b>\n"
+        f"{pnl_tag} Session P&amp;L: <b>${session_pnl:+.2f}</b>"
     )
 
     await _send(text)
