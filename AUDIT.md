@@ -124,9 +124,17 @@ New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack in
 - **G2 — scan pagination cap:** `SCAN_MAX_PAGES` env var (default 50, ~5000 markets) added to `MarketScanner`. `_paginate` breaks with a warning when the cap is reached. Prevents unbounded fetching if the API changes behavior.
 - **G5 — backcheck _classify edge case:** WIN/LOSS now checked before CLOSED. Markets with `active=False, closed=False` but `yes_price` at an extreme now correctly show WIN or LOSS instead of CLOSED.
 
+### Dashboard + notifier enhancements (2026-03-16)
+
+- **Telegram HIGH signals:** `send_signal_alert` now fires for CONFLICT and HIGH. HIGH uses `📈 HIGH SIGNAL` format; CONFLICT keeps `🚨 CONFLICT SIGNAL DETECTED`. `bot._run_cycle()` calls `send_signal_alert` for each of the top-3 signals (no-op for MEDIUM/LOW).
+- **`end_date` field on Signal:** Added `end_date: str = field(default="")` to `Signal` dataclass in `signals.py`. `evaluate()` passes `end_date` from scanner output. Serialized in `bot.py` signal history, `api.py` scan cache, and `paper_trade.py` Position/trade log. `_load_positions()` restores it on replay.
+- **Dashboard ENDS column:** `SignalsTable.jsx` shows a new "Ends" column formatted as "Mar 21" (UTC). Column is rendered for all signals.
+- **Trades Taken split:** `SignalsTable` now accepts `positions` prop (from `portfolio.positions`). Signals are split: signals with open positions → "Trades taken" subsection (shows Entry, Current, P&L columns cross-referenced from portfolio); others → "Signals this cycle" subsection.
+- **Mobile responsive design:** `App.css` adds breakpoints at 480px and 768px — ticker bar wraps to 2 rows, portfolio stat cards go 2-column grid, tables get horizontal scroll with `min-width: 540px`, `question-cell` shrinks, buttons get min touch target height.
+
 ### Health: 🟢 GREEN (paper trading)
 
-All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, and visual confidence indicators. API now self-sufficient on Railway (no shared filesystem needed). Not for real money (no live trading implementation); safe for extended paper trading and dashboard use.
+All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. API self-sufficient on Railway. 84/84 tests passing. Not for real money (no live trading implementation); safe for extended paper trading and dashboard use.
 
 ---
 

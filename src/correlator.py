@@ -40,7 +40,7 @@ from typing import Optional
 from loguru import logger
 
 from .scanner import MarketScanner
-from .signals import _ASSET_PATTERNS, _DOLLAR_RE, _UPWARD_RE, _DOWNWARD_RE
+from .signals import ASSET_PATTERNS, DOLLAR_RE, UPWARD_RE, DOWNWARD_RE
 
 # Groups whose date_keys are within this many days are merged
 SAME_DATE_TOLERANCE_DAYS = 2
@@ -57,7 +57,7 @@ MIN_COMBINED_LIQUIDITY = 1_000.0
 # ---------------------------------------------------------------------------
 
 def _detect_asset(question: str) -> Optional[str]:
-    for pattern, asset in _ASSET_PATTERNS:
+    for pattern, asset in ASSET_PATTERNS:
         if pattern.search(question):
             return asset
     return None
@@ -65,7 +65,7 @@ def _detect_asset(question: str) -> Optional[str]:
 
 def _parse_threshold(question: str) -> Optional[float]:
     """Extract the first dollar amount from a question string."""
-    m = _DOLLAR_RE.search(question)
+    m = DOLLAR_RE.search(question)
     if not m:
         return None
     raw   = m.group(1).replace(",", "")
@@ -77,8 +77,8 @@ def _parse_threshold(question: str) -> Optional[float]:
 
 def _parse_direction(question: str) -> Optional[str]:
     """Return 'above' or 'below', or None if indeterminate."""
-    is_up   = bool(_UPWARD_RE.search(question))
-    is_down = bool(_DOWNWARD_RE.search(question))
+    is_up   = bool(UPWARD_RE.search(question))
+    is_down = bool(DOWNWARD_RE.search(question))
     if is_up and not is_down:
         return "above"
     if is_down and not is_up:

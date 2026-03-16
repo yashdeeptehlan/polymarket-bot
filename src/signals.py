@@ -83,6 +83,7 @@ class Signal:
     confidence:       Confidence     = field(default=Confidence.MEDIUM)
     confidence_reason: str           = field(default="")
     price_vs_target:  Optional[float] = field(default=None)  # (spot-target)/target
+    end_date:         str            = field(default="")      # ISO datetime from Gamma API
 
     def pretty(self) -> str:
         bar = "█" * int(self.market_price * 20)
@@ -158,9 +159,23 @@ _ASSET_PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\bCrude Oil\b|\bWTI\b|\bCL\b", re.IGNORECASE), "crude_oil"),
 ]
 
-# Question-direction keywords
-_UPWARD_RE   = re.compile(r"\babove\b|\bexceed\b|\bhigher\b|\breach\b|\bhit high\b|\bover\b|\(HIGH\)", re.IGNORECASE)
-_DOWNWARD_RE = re.compile(r"\bbelow\b|\bdip\b|\bdrop\b|\bhit low\b|\bunder\b|\blow\b|\(LOW\)",         re.IGNORECASE)
+# Question-direction keywords (price targets: avoid bare "over"/"drop" to reduce false positives)
+_UPWARD_RE   = re.compile(
+    r"\babove\b|\bexceed\b|\bhigher\b|\breach\b|\bhit high\b|\(HIGH\)"
+    r"|\bover\s+\$|\bover\s+\d",  # "over $X" or "over 100", not "game over"
+    re.IGNORECASE,
+)
+_DOWNWARD_RE = re.compile(
+    r"\bbelow\b|\bdip\s+to\b|\bdip\s+below\b|\bhit low\b|\bunder\b|\blow\b|\(LOW\)"
+    r"|\bdrop\s+to\b|\bdrop\s+below\b",  # "drop to/below $X", not "drop in attendance"
+    re.IGNORECASE,
+)
+
+# Public API for correlator
+ASSET_PATTERNS = _ASSET_PATTERNS
+DOLLAR_RE     = _DOLLAR_RE
+UPWARD_RE     = _UPWARD_RE
+DOWNWARD_RE   = _DOWNWARD_RE
 
 
 # ---------------------------------------------------------------------------
@@ -176,6 +191,27 @@ class SignalEngine:
         self.top_n            = int(os.getenv("SIGNAL_TOP_N", 20))
         self.pool_size        = int(os.getenv("SIGNAL_POOL_SIZE", 100))
         self._now             = lambda: datetime.now(timezone.utc)
+        # Sizing: "flat" = same size for all; "confidence" = scale by tier
+        self._sizing          = (os.getenv("SIGNAL_SIZING", "flat") or "flat").lower()
+        self._size_high       = float(os.getenv("SIGNAL_SIZE_HIGH", "5.0"))
+        self._size_medium     = float(os.getenv("SIGNAL_SIZE_MEDIUM", "3.0"))
+        self._size_low        = float(os.getenv("SIGNAL_SIZE_LOW", "2.0"))
+        # CONFLICT not traded; size 0 for display consistency
+        self._size_conflict   = 0.0
+
+    def _size_for_confidence(self, confidence: Confidence) -> float:
+        """Return recommended USDC size for this confidence tier (flat or weighted)."""
+        if self._sizing != "confidence":
+            return self.recommended_size
+        if confidence == Confidence.CONFLICT:
+            return self._size_conflict
+        if confidence == Confidence.HIGH:
+            return self._size_high
+        if confidence == Confidence.MEDIUM:
+            return self._size_medium
+        if confidence == Confidence.LOW:
+            return self._size_low
+        return self.recommended_size
 
     # ------------------------------------------------------------------
     # Filters
@@ -436,6 +472,7 @@ class SignalEngine:
             edge=edge,
             recommended_size=self.recommended_size,
             reason=reason,
+            end_date=end_date,
         )
 
     async def evaluate_all(
@@ -478,6 +515,10 @@ class SignalEngine:
                     logger.warning(f"[SignalEngine] price fetch failed: {exc}")
                     spot_prices = {}
                 self._enrich_signals(top, spot_prices)
+
+        # Set recommended_size by confidence tier when SIGNAL_SIZING=confidence
+        for s in top:
+            s.recommended_size = self._size_for_confidence(s.confidence)
 
         # Apply minimum EV filter (after enrichment so confidence is set)
         pre_ev = len(top)

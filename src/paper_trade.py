@@ -42,6 +42,7 @@ class Position:
     size_usdc: float        # USDC spent
     shares: float           # size_usdc / entry_price
     opened_at: str          # ISO timestamp
+    end_date: str = ""      # market end date from Gamma API
 
 
 @dataclass
@@ -129,6 +130,7 @@ class PaperTrader:
                 size_usdc=r["size_usdc"],
                 shares=r["shares"],
                 opened_at=r["opened_at"],
+                end_date=r.get("end_date", ""),
             )
 
         dupes = {mid: n for mid, n in open_counts.items() if n > 1}
@@ -188,6 +190,8 @@ class PaperTrader:
         """Return a rejection reason string, or None if OK to trade."""
         if self.halted:
             return f"daily loss limit reached (session P&L ${self.session_pnl:.2f})"
+        if signal.recommended_size <= 0:
+            return "recommended size is zero (e.g. CONFLICT tier not traded)"
         if signal.market_id in self.positions:
             return "already have an open position in this market"
         if signal.recommended_size > self.balance:
@@ -221,6 +225,7 @@ class PaperTrader:
             size_usdc=size,
             shares=shares,
             opened_at=now,
+            end_date=getattr(signal, "end_date", ""),
         )
         self.positions[signal.market_id] = position
         self.balance -= size

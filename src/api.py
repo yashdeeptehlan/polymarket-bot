@@ -116,6 +116,7 @@ async def _run_scan() -> None:
                 "confidence":       s.confidence.value,
                 "confidence_reason": s.confidence_reason,
                 "price_vs_target":  s.price_vs_target,
+                "end_date":         s.end_date,
             }
             for s in signals
         ]
@@ -454,6 +455,7 @@ def get_portfolio():
             "size_usdc":     p.get("size_usdc"),
             "shares":        shares,
             "opened_at":     p.get("opened_at"),
+            "end_date":      p.get("end_date", ""),
         })
 
     return {

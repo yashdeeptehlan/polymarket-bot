@@ -128,7 +128,11 @@ export default function App() {
               </span>
             )}
           </div>
-          <SignalsTable signals={signals?.signals ?? []} loading={!signals} />
+          <SignalsTable
+            signals={signals?.signals ?? []}
+            loading={!signals}
+            positions={portfolio?.positions ?? []}
+          />
         </section>
 
         <section>

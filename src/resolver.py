@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import calendar
 import re
 import sys
 from dataclasses import dataclass
@@ -94,19 +95,21 @@ def _has_date_mismatch(question: str, end_dt: datetime, now: datetime) -> bool:
 
     Year inference: if no year is given, assume current year; if the inferred
     month is before the current month, roll over to next year.
-    For day: if no day given, use the 28th as a conservative end-of-month proxy.
+    Day: if no day given, use last day of that month (monthrange); else cap
+    to last day of month (fixes Feb 30 and end-of-month accuracy).
     """
     for m in _DATE_RE.finditer(question):
         month_num = _MONTH_NAMES[m.group(1).lower()]
-        day       = int(m.group(2)) if m.group(2) else 28
         if m.group(3):
             year = int(m.group(3))
         else:
             year = now.year
             if month_num < now.month:
                 year += 1  # mention must be next year
+        last_day = calendar.monthrange(year, month_num)[1]
+        day = int(m.group(2)) if m.group(2) else last_day
         try:
-            day = min(day, 28)  # guard against Feb 30 etc.
+            day = min(day, last_day)  # cap to last day of month
             mention_dt = datetime(year, month_num, day, tzinfo=timezone.utc)
             if mention_dt > end_dt:
                 return True

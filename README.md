@@ -120,9 +120,11 @@ Open [http://localhost:3000](http://localhost:3000). The frontend proxies `/api`
 
 **Dashboard features:**
 - **Live ticker bar** — BTC, ETH, SOL, XRP, HYPE, Gold, Silver prices with 24h % change, refreshed every 30 seconds. Each asset links to TradingView.
-- **Signals table** — confidence-graded rows with subtle glow effects; CONFLICT badge pulses in red.
+- **Signals table** — split into "Signals this cycle" and "Trades taken" subsections. Trades taken cross-references open positions to show Entry, Current Price, and P&L inline. ENDS column shows market resolution date ("Mar 21"). CONFLICT badge pulses in red.
+- **Telegram alerts** — CONFLICT and HIGH signals trigger instant Telegram messages. Trade placement and 10-cycle heartbeat summaries also sent. Set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in `.env` to enable.
 - **Portfolio P&L** — positions table shows live `Current Price` and `P&L` columns (from latest signal snapshot); stat cards include sparkline indicators.
 - **Status bar** — glowing green dot when bot is running.
+- **Mobile responsive** — ticker bar wraps to 2 rows, stat cards stack to 2-column grid, tables scroll horizontally at ≤768px.
 
 **Deploy with Docker (one command):**
 

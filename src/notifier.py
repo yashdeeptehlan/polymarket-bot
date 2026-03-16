@@ -95,12 +95,12 @@ async def _send(text: str) -> None:
 
 async def send_signal_alert(signal: Signal) -> None:
     """
-    Send a Telegram alert for CONFLICT signals only.
-    HIGH/MEDIUM/LOW are intentionally skipped to reduce noise.
+    Send a Telegram alert for CONFLICT and HIGH confidence signals.
+    MEDIUM/LOW are intentionally skipped to reduce noise.
     """
     from src.signals import Confidence
 
-    if signal.confidence != Confidence.CONFLICT:
+    if signal.confidence not in (Confidence.CONFLICT, Confidence.HIGH):
         return
 
     pvt_line = (
@@ -110,14 +110,24 @@ async def send_signal_alert(signal: Signal) -> None:
     )
     poly_link = f"https://polymarket.com/search?q={_url_encode(signal.question)}"
 
-    text = (
-        f"🚨 <b>CONFLICT SIGNAL DETECTED</b>\n"
-        f"{signal.question}\n"
-        f"Side: BUY {signal.signal_type.value} @ <code>{signal.market_price:.3f}</code>\n"
-        f"Spot vs Target: <b>{pvt_line}</b>\n"
-        f"Edge: <code>{signal.edge:+.4f}</code>\n"
-        f"🔗 <a href=\"{poly_link}\">{poly_link}</a>"
-    )
+    if signal.confidence == Confidence.CONFLICT:
+        text = (
+            f"🚨 <b>CONFLICT SIGNAL DETECTED</b>\n"
+            f"{signal.question}\n"
+            f"Side: BUY {signal.signal_type.value} @ <code>{signal.market_price:.3f}</code>\n"
+            f"Spot vs Target: <b>{pvt_line}</b>\n"
+            f"Edge: <code>{signal.edge:+.4f}</code>\n"
+            f"🔗 <a href=\"{poly_link}\">{poly_link}</a>"
+        )
+    else:  # HIGH
+        text = (
+            f"📈 <b>HIGH SIGNAL</b>\n"
+            f"{signal.question}\n"
+            f"Side: BUY {signal.signal_type.value} @ <code>{signal.market_price:.3f}</code>\n"
+            f"Spot vs Target: <b>{pvt_line}</b>\n"
+            f"Edge: <code>{signal.edge:+.4f}</code>\n"
+            f"🔗 <a href=\"{poly_link}\">{poly_link}</a>"
+        )
 
     await _send(text)
 

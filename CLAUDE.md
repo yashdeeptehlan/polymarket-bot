@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: live ticker bar, portfolio P&L columns, terminal UI. API self-sufficient on Railway (30-min in-memory scan cache). Notifications: Telegram via `python-telegram-bot` (cycle summary, CONFLICT/HIGH signal alerts, trade alerts). Live trading: `LiveTrader` stub in `src/live_trade.py`, gated by `LIVE_TRADE=true`; CLOB execution stubbed pending real API keys. See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: live ticker bar, portfolio P&L columns, ENDS column, Trades Taken split, mobile responsive layout, terminal UI. Notifications: Telegram (CONFLICT + HIGH alerts, trade alerts, cycle summary). API self-sufficient on Railway (30-min in-memory scan cache). See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 
@@ -70,7 +70,8 @@ Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Do
 - `TickerBar.jsx` — sticky bar below header; 30s auto-refresh via separate `useEffect`; each asset links to TradingView.
 - `Portfolio.jsx` — stat cards include SVG sparklines (deterministic visual, seeded from market_id; not real data); positions table has Current Price + P&L columns.
 - `StatusBar.jsx` — `status-dot-running` CSS class triggers green glow pulse animation.
-- `App.css` — trading terminal palette (`#0a0e1a` base); CONFLICT badge `conflict-pulse` animation; vertical grid lines on table cells; HIGH/MEDIUM badge glow via `box-shadow`.
+- `SignalsTable.jsx` — accepts `signals` and `positions` props. Splits into "Signals this cycle" (no open position) and "Trades taken" (has open position) subsections. Trades taken shows Entry, Current, P&L columns. "Ends" column (formatted "Mar 21") on all rows.
+- `App.css` — trading terminal palette (`#0a0e1a` base); CONFLICT badge `conflict-pulse` animation; vertical grid lines on table cells; HIGH/MEDIUM badge glow via `box-shadow`; mobile breakpoints at 768px and 480px (ticker bar wraps, stat cards 2-column grid, tables scroll horizontally).
 
 ### Data flow between modules
 
@@ -89,6 +90,8 @@ Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Do
 3. **EV filter** — NO positions priced ≥0.85 require `HIGH` confidence AND spot >25% from target
 
 Sort order: `CONFLICT → HIGH → MEDIUM → LOW`, then by edge within tier.
+
+`Signal` dataclass includes `end_date: str` (ISO datetime from Gamma API, e.g. `"2026-03-21T00:00:00Z"`). Serialized in signal history, API cache, and paper trade log. Shown as "Mar 21" in the dashboard.
 
 ### Price enrichment details
 
@@ -118,12 +121,13 @@ There is no live trading implementation.
 
 ## Test suite
 
-`tests/` contains 74 unit tests covering the 9 critical bugs fixed 2026-03-14:
+`tests/` contains 84 unit tests covering the 9 critical bugs fixed 2026-03-14 plus confidence sizing:
 
 | File | Tests | Covers |
 |------|-------|--------|
 | `tests/test_signals.py` | 53 | PAPER_TRADE flag, (HIGH)/(LOW) parsing, gold false-positives, sports filter, EV filter, sort order |
 | `tests/test_scanner.py` | 21 | Deduplication, balance restoration from JSONL, session P&L persistence |
+| `tests/test_signals.py` (TestConfidenceSizing) | 10 | Flat/confidence mode sizing, CONFLICT=0, PaperTrader zero-size rejection |
 
 All tests mock network calls. Run with `pytest tests/ -v`.
 

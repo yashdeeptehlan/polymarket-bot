@@ -364,3 +364,70 @@ tbody tr.conf-LOW      { border-left-color: #30363d; }
   border-radius: 6px;
   background: #0d1117;
 }
+
+/* ── Signals sub-sections ───────────────────────────────────────────────── */
+.signals-sections { display: flex; flex-direction: column; gap: 0.75rem; }
+
+.subsection-label {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: #484f58;
+  margin-bottom: 0.35rem;
+}
+.trades-label { color: #3fb950; }
+
+.ends-cell { color: #8b949e; font-size: 10px; white-space: nowrap; }
+
+/* ── Mobile responsive ──────────────────────────────────────────────────── */
+@media (max-width: 768px) {
+  /* Header */
+  header { padding: 0.5rem 0.75rem; flex-wrap: wrap; gap: 0.4rem; }
+  header h1 { font-size: 12px; }
+  .header-right { gap: 0.5rem; }
+
+  /* Ticker bar: allow wrapping into 2 rows */
+  .ticker-bar {
+    flex-wrap: wrap;
+    overflow-x: hidden;
+    top: 38px;
+  }
+  .ticker-item {
+    padding: 0.25rem 0.6rem;
+    flex: 1 0 auto;
+    min-width: 80px;
+  }
+  .ticker-updated { width: 100%; padding: 0.2rem 0.6rem; border-right: none; }
+
+  /* Status bar: wrap items */
+  .status-bar { flex-wrap: wrap; }
+  .status-item { flex: 1 0 auto; min-width: 120px; padding: 0.35rem 0.75rem; }
+
+  /* Main layout */
+  main { padding: 0.75rem; gap: 1rem; }
+
+  /* Portfolio stat cards: 2-column grid on mobile */
+  .portfolio-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+  .stat-card { min-width: unset; }
+  .stat-value { font-size: 1.1rem; }
+
+  /* Tables: horizontal scroll */
+  .table-wrapper { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { min-width: 540px; }
+  th, td { padding: 0.4rem 0.6rem; font-size: 11px; }
+  .question-cell { max-width: 180px; }
+
+  /* Touch targets */
+  button { min-height: 36px; padding: 0.4rem 0.8rem; font-size: 12px; }
+}
+
+@media (max-width: 480px) {
+  /* Ticker bar: 2 per row on very small screens */
+  .ticker-item { min-width: 96px; }
+
+  /* Portfolio: single column on very small screens */
+  .portfolio-stats { grid-template-columns: 1fr; }
+
+  .question-cell { max-width: 130px; }
+}
