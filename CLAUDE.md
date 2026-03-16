@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: live ticker bar, portfolio P&L columns, ENDS column, Trades Taken split, mobile responsive layout, terminal UI. Notifications: Telegram (CONFLICT + HIGH alerts, trade alerts, cycle summary). API self-sufficient on Railway (30-min in-memory scan cache). See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: live ticker bar, portfolio P&L columns, ENDS column, Trades Taken split, mobile responsive layout, terminal UI. Notifications: Telegram (CONFLICT + HIGH alerts, trade alerts, cycle summary). Railway private networking: bot exposes internal HTTP server on port 8001; API proxies from it via `BOT_INTERNAL_URL`. SQLite state store at `/data/bot.db` (fallback `logs/bot.db`). See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 
@@ -79,8 +79,27 @@ Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Do
 - `signals.py` consumes that list, produces `list[Signal]` dataclasses
 - `paper_trade.py` consumes `Signal` objects, persists to `logs/paper_trades.jsonl` (JSONL, append-only, `event=open|close`)
 - `notifier.py` receives CONFLICT/HIGH signals, trade events, and cycle summary each cycle; sends Telegram messages if `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` set; no-op otherwise
+- `state_store.py` — SQLite key-value store; writes `signals`, `portfolio`, `health` after each cycle; DB at `/data/bot.db` → `logs/bot.db` fallback
+- `internal_server.py` — `aiohttp.web` server on port 8001; serves 3 endpoints from shared in-memory state dict; started in `bot.run()`
 - `live_trade.py` — drop-in replacement for `PaperTrader`; gated by `LIVE_TRADE=true`; CLOB execution stubbed pending real credentials
 - `bot.py` owns the scheduler loop and wires everything together; `self.trader` is `LiveTrader` or `PaperTrader` depending on `LIVE_TRADE` env var
+
+### Railway private networking
+
+Bot exposes `GET /internal/{signals,portfolio,health}` on port 8001. API service reads from it when `BOT_INTERNAL_URL` is set. This avoids the shared-filesystem problem on Railway free tier.
+
+```
+API service  ──BOT_INTERNAL_URL──►  Bot service :8001
+  /api/signals  → /internal/signals  (falls back to own scan)
+  /api/portfolio → /internal/portfolio (falls back to file replay)
+  /api/health   → /internal/health   (falls back to cache/file)
+```
+
+**Railway variable to set in API service:**
+```
+BOT_INTERNAL_URL=http://<bot-service-name>.railway.internal:8001
+```
+Find the service name in Railway dashboard → bot service → Settings → Service Name.
 
 ### Signal confidence pipeline
 

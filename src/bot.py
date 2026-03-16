@@ -35,11 +35,13 @@ import aiohttp
 from dotenv import load_dotenv
 from loguru import logger
 
+from .internal_server import InternalServer
 from .live_trade import LiveTrader
 from .notifier import send_cycle_summary, send_signal_alert, send_trade_alert
 from .paper_trade import PaperTrader
 from .scanner import MarketScanner
 from .signals import Confidence, Signal, SignalEngine
+from .state_store import StateStore
 
 _SIGNAL_HISTORY = Path("logs/signal_history.jsonl")
 _SIGNAL_HISTORY_MAX_LINES = 1000   # rotate when exceeding (keeps last N lines)
@@ -131,6 +133,17 @@ class Bot:
         self._stop_event  = asyncio.Event()
         self._cycle       = 0
 
+        # Internal state: shared dict read by InternalServer, written after each cycle
+        self._internal_state: dict = {}
+        self._store  = StateStore()
+        self._server = InternalServer(self._internal_state)
+
+        # Pre-populate from SQLite so first request before cycle 1 isn't empty
+        for key in ("signals", "portfolio", "health"):
+            saved = self._store.get(key)
+            if saved:
+                self._internal_state[key] = saved
+
     # ------------------------------------------------------------------
     # Auto-close resolved positions
     # ------------------------------------------------------------------
@@ -195,6 +208,85 @@ class Bot:
                     logger.warning(f"[auto-close] Failed to check {market_id}: {exc}")
 
         return closed_count
+
+    # ------------------------------------------------------------------
+    # Internal state snapshots (written after each cycle)
+    # ------------------------------------------------------------------
+
+    def _snapshot_signals(self, signals: list[Signal], markets: list, ts: str) -> dict:
+        return {
+            "cycle":        self._cycle,
+            "timestamp":    ts,
+            "market_count": len(markets),
+            "signal_count": len(signals),
+            "signals": [
+                {
+                    "market_id":         s.market_id,
+                    "question":          s.question,
+                    "signal_type":       s.signal_type.value,
+                    "yes_price":         s.yes_price,
+                    "no_price":          s.no_price,
+                    "market_price":      s.market_price,
+                    "edge":              s.edge,
+                    "recommended_size":  s.recommended_size,
+                    "reason":            s.reason,
+                    "confidence":        s.confidence.value,
+                    "confidence_reason": s.confidence_reason,
+                    "price_vs_target":   s.price_vs_target,
+                    "end_date":          s.end_date,
+                }
+                for s in signals
+            ],
+        }
+
+    def _snapshot_portfolio(self, signals: list[Signal]) -> dict:
+        # Build price lookup from current signals
+        price_map = {
+            s.market_id: {"yes_price": s.yes_price, "no_price": s.no_price}
+            for s in signals
+        }
+        starting_balance = float(os.getenv("PAPER_BALANCE", 100.0))
+        positions_out = []
+        for mid, pos in self.trader.positions.items():
+            sp  = price_map.get(mid, {})
+            cur = sp.get("no_price" if pos.signal_type == "NO" else "yes_price")
+            upnl = round((cur - pos.entry_price) * pos.shares, 4) if cur is not None else None
+            positions_out.append({
+                "market_id":     mid,
+                "question":      pos.question,
+                "signal_type":   pos.signal_type,
+                "entry_price":   pos.entry_price,
+                "current_price": cur,
+                "upnl":          upnl,
+                "size_usdc":     pos.size_usdc,
+                "shares":        pos.shares,
+                "opened_at":     pos.opened_at,
+                "end_date":      pos.end_date,
+            })
+        return {
+            "balance":          round(self.trader.balance, 2),
+            "starting_balance": starting_balance,
+            "open_positions":   len(positions_out),
+            "session_pnl":      self.trader.session_pnl,
+            "halted":           self.trader.halted,
+            "positions":        positions_out,
+        }
+
+    def _snapshot_health(self, signals: list[Signal], ts: str, n_markets: int) -> dict:
+        n_conflict = sum(1 for s in signals if s.confidence == Confidence.CONFLICT)
+        n_high     = sum(1 for s in signals if s.confidence == Confidence.HIGH)
+        return {
+            "status":         "running",
+            "cycle":          self._cycle,
+            "last_cycle_at":  ts,
+            "market_count":   n_markets,
+            "signal_count":   len(signals),
+            "conflict_count": n_conflict,
+            "high_count":     n_high,
+            "open_positions": len(self.trader.positions),
+            "session_pnl":    self.trader.session_pnl,
+            "halted":         self.trader.halted,
+        }
 
     # ------------------------------------------------------------------
     # One cycle: auto-close → scan → signals → (optionally) trade → log → summary
@@ -298,6 +390,17 @@ class Bot:
         )
         print()
 
+        # 10. Update internal state (HTTP server + SQLite) for API service
+        sig_snap    = self._snapshot_signals(signals, markets, ts)
+        port_snap   = self._snapshot_portfolio(signals)
+        health_snap = self._snapshot_health(signals, ts, len(markets))
+        self._internal_state["signals"]   = sig_snap
+        self._internal_state["portfolio"] = port_snap
+        self._internal_state["health"]    = health_snap
+        self._store.set("signals",   sig_snap)
+        self._store.set("portfolio", port_snap)
+        self._store.set("health",    health_snap)
+
     # ------------------------------------------------------------------
     # Scheduler
     # ------------------------------------------------------------------
@@ -320,6 +423,11 @@ class Bot:
         print(f"  Signal history : {_SIGNAL_HISTORY}")
         print(f"{'═'*64}\n")
 
+        try:
+            await self._server.start()
+        except Exception as exc:
+            logger.warning(f"[Bot] Internal server failed to start: {exc} — continuing without it")
+
         while not self._stop_event.is_set():
             cycle_start_mono = asyncio.get_running_loop().time()
             try:
@@ -340,6 +448,7 @@ class Bot:
             except asyncio.TimeoutError:
                 pass  # interval elapsed normally — run next cycle
 
+        await self._server.stop()
         await self.scanner.close()
         logger.info(f"[Bot] Stopped after {self._cycle} cycle(s).")
         print(f"\n  Bot stopped after {self._cycle} cycle(s). Signal history saved to {_SIGNAL_HISTORY}\n")

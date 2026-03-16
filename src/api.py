@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+import aiohttp
 from dotenv import load_dotenv
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -41,6 +42,12 @@ from fastapi.staticfiles import StaticFiles
 
 # Load .env so PAPER_BALANCE (and any other env) is available when API runs standalone
 load_dotenv()
+
+# Railway private networking: bot exposes an internal HTTP server on port 8001.
+# Set BOT_INTERNAL_URL=http://<service>.railway.internal:8001 to enable.
+# When set, /api/signals, /api/portfolio, /api/health proxy from the bot first.
+# Falls back to own scan / file replay when unset or unreachable.
+BOT_INTERNAL_URL = os.getenv("BOT_INTERNAL_URL", "").rstrip("/")
 
 _SIGNAL_HISTORY = Path("logs/signal_history.jsonl")
 _TRADE_LOG      = Path("logs/paper_trades.jsonl")
@@ -290,6 +297,31 @@ def _get_current_prices_from_signals() -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------------------
+# Bot internal networking helper
+# ---------------------------------------------------------------------------
+
+async def _fetch_bot_internal(path: str) -> Optional[dict]:
+    """
+    Fetch JSON from the bot's internal HTTP server.
+    Returns the parsed dict on success, None on any error (timeout, connection
+    refused, non-200 status, etc.).  Timeout is 5 seconds — fast enough to
+    not block the API response when the bot is unreachable.
+    """
+    if not BOT_INTERNAL_URL:
+        return None
+    url = f"{BOT_INTERNAL_URL}{path}"
+    try:
+        timeout = aiohttp.ClientTimeout(total=5)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status == 200:
+                    return await resp.json(content_type=None)
+    except Exception:
+        pass
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
@@ -314,8 +346,20 @@ async def get_prices():
 
 
 @router.get("/health")
-def get_health():
+async def get_health():
     """Bot liveness and summary metrics."""
+    # Prefer bot's live state when private networking is configured
+    bot_data = await _fetch_bot_internal("/internal/health")
+    if bot_data and bot_data.get("status") is not None:
+        # Augment with cache/file metadata the bot doesn't track
+        cache_age = _cache_age_seconds()
+        return {
+            **bot_data,
+            "cache_age_seconds": cache_age,
+            "data_source":       "bot_internal",
+            "halted":            bot_data.get("halted", False),
+        }
+
     positions = _load_open_positions()
     session   = _load_session()
 
@@ -386,6 +430,11 @@ def get_health():
 @router.get("/signals")
 async def get_signals():
     """Last cycle's top signals, sorted CONFLICT → HIGH → MEDIUM → LOW."""
+    # Prefer bot's live internal state when private networking is configured
+    bot_data = await _fetch_bot_internal("/internal/signals")
+    if bot_data and bot_data.get("signals") is not None:
+        return {**bot_data, "data_source": "bot_internal"}
+
     # If cache is fresh, return it immediately
     if _cache_is_fresh() and _cache.get("signals") is not None:
         return {
@@ -428,8 +477,13 @@ async def get_signals():
 
 
 @router.get("/portfolio")
-def get_portfolio():
+async def get_portfolio():
     """Open positions, balance, and session P&L."""
+    # Prefer bot's live state (already includes current_price + upnl)
+    bot_data = await _fetch_bot_internal("/internal/portfolio")
+    if bot_data and bot_data.get("positions") is not None:
+        return {**bot_data, "data_source": "bot_internal"}
+
     positions   = _load_open_positions()
     balance     = _compute_balance()
     session     = _load_session()

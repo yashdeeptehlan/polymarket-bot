@@ -104,7 +104,11 @@ python -m pytest tests/ -v
 
 ## Dashboard (read-only)
 
-The dashboard shows the last cycle’s signals, open positions, balance, and bot status. When deployed on Railway (separate services, no shared filesystem), the API runs its own MarketScanner → SignalEngine scan cycle and caches results in memory (30-minute TTL). When running locally alongside the bot, it reads from the same log files the bot writes. It does not start or stop the bot.
+The dashboard shows the last cycle’s signals, open positions, balance, and bot status.
+
+**Railway deployment (recommended):** The bot exposes a lightweight HTTP server on port 8001. Set `BOT_INTERNAL_URL=http://<bot-service>.railway.internal:8001` in the API service’s Railway variables. The API proxies directly from the bot’s live state — no shared filesystem needed. State also persists to SQLite (`/data/bot.db` if a volume is mounted, `logs/bot.db` otherwise) so restarts don’t lose the last known state.
+
+**Local / Docker:** When `BOT_INTERNAL_URL` is unset the API falls back to reading log files the bot writes (`signal_history.jsonl`, `paper_trades.jsonl`). It also runs its own background scan (30-min TTL) so it works standalone without the bot running.
 
 **Run locally (from repo root):**
 

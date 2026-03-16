@@ -132,9 +132,24 @@ New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack in
 - **Trades Taken split:** `SignalsTable` now accepts `positions` prop (from `portfolio.positions`). Signals are split: signals with open positions → "Trades taken" subsection (shows Entry, Current, P&L columns cross-referenced from portfolio); others → "Signals this cycle" subsection.
 - **Mobile responsive design:** `App.css` adds breakpoints at 480px and 768px — ticker bar wraps to 2 rows, portfolio stat cards go 2-column grid, tables get horizontal scroll with `min-width: 540px`, `question-cell` shrinks, buttons get min touch target height.
 
+### Railway private networking (2026-03-16)
+
+**Problem:** Railway free tier has no shared filesystem between services. API always saw empty logs from the bot.
+
+**Solution — bot internal HTTP server + SQLite state:**
+- New `src/state_store.py`: SQLite-backed key-value store. DB path: `/data/bot.db` (Railway volume) → `logs/bot.db` (local fallback). Persists signals, portfolio, health across restarts. On startup the bot pre-populates in-memory state from SQLite so the first API request before cycle 1 completes returns the last known data.
+- New `src/internal_server.py`: lightweight `aiohttp.web` server on port 8001 (overridable via `INTERNAL_PORT`). Endpoints: `GET /internal/signals`, `GET /internal/portfolio`, `GET /internal/health`. Runs in the same asyncio event loop as the bot. State is a shared dict — no locking needed. Graceful start failure: bot logs warning and continues without it.
+- `bot.py`: `_snapshot_signals()`, `_snapshot_portfolio()`, `_snapshot_health()` helpers called at end of each cycle. Portfolio snapshot includes `current_price` + `upnl` computed from same-cycle signals. State written to both the shared dict (for HTTP server) and SQLite. SQLite loaded on startup.
+- `api.py`: `BOT_INTERNAL_URL = os.getenv("BOT_INTERNAL_URL")`. New `_fetch_bot_internal(path)` async helper (5s timeout, returns None on any error). `/api/signals`, `/api/portfolio`, `/api/health` all try bot internal first; fall back to own scan / file replay when BOT_INTERNAL_URL is unset or unreachable. `get_portfolio` and `get_health` converted to `async def`.
+- `.env.example`: `BOT_INTERNAL_URL` and `INTERNAL_PORT` documented.
+
+**Railway setup:** In the API service's Railway variables set `BOT_INTERNAL_URL=http://<bot-service-name>.railway.internal:8001`. No volume or shared filesystem needed.
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
-All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. API self-sufficient on Railway. 84/84 tests passing. Not for real money (no live trading implementation); safe for extended paper trading and dashboard use.
+All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
 
 ---
 
