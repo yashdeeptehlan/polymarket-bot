@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: three panels (Live Trades / Signals / Deprecated Trades + portfolio stats), mobile responsive. Stop-loss on YES/NO positions configurable via `STOP_LOSS_THRESHOLD`. Telegram alerts for CONFLICT/HIGH/stop-loss/trade/cycle. Railway private networking via `BOT_INTERNAL_URL`. SQLite state store at `/data/bot.db`. Persistent files use `get_data_dir()` → `/data` (Railway volume) or `logs/` (local). See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: three panels (Live Trades / Signals / Deprecated Trades + portfolio stats), mobile responsive. Stop-loss on YES/NO positions configurable via `STOP_LOSS_THRESHOLD`. Telegram alerts for CONFLICT/HIGH/stop-loss/trade/cycle. Railway private networking via `BOT_INTERNAL_URL`. SQLite state store at `/data/bot.db`. Persistent files use `get_data_dir()` → `/data` (Railway volume) or `logs/` (local). `SCAN_MAX_PAGES` default is 0 (unlimited) — Polymarket has ~34,800 markets across 349 pages; the old cap=50 was missing 76% of qualifying markets. See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 

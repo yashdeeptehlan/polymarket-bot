@@ -36,7 +36,7 @@ class MarketScanner:
         self.scan_interval = int(os.getenv("SCAN_INTERVAL_SECONDS", 60))
         self.min_liquidity = float(os.getenv("MIN_LIQUIDITY", 500))
         self.min_days_out  = int(os.getenv("SCANNER_MIN_DAYS_OUT", 5))
-        self.max_pages     = int(os.getenv("SCAN_MAX_PAGES", 50))
+        self.max_pages     = int(os.getenv("SCAN_MAX_PAGES", 0))
         self._session: aiohttp.ClientSession | None = None
 
     # ------------------------------------------------------------------
@@ -177,7 +177,7 @@ class MarketScanner:
         """
         Generic paginator: fetch all pages with per-page retry, apply
         parse_fn, return results. Stops on 3 consecutive failures or when
-        SCAN_MAX_PAGES (default 50) pages have been fetched.
+        SCAN_MAX_PAGES pages have been fetched (0 = unlimited, the default).
         """
         session = await self._session_get()
         results: list[dict] = []
@@ -186,10 +186,10 @@ class MarketScanner:
         pages_fetched = 0
 
         while True:
-            if pages_fetched >= self.max_pages:
+            if self.max_pages and pages_fetched >= self.max_pages:
                 logger.warning(
                     f"[{label}] Reached SCAN_MAX_PAGES={self.max_pages} — "
-                    "stopping pagination. Increase SCAN_MAX_PAGES if needed."
+                    "stopping pagination. Set SCAN_MAX_PAGES=0 to disable cap."
                 )
                 break
 

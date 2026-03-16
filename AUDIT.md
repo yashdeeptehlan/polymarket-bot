@@ -58,7 +58,7 @@ None. All YELLOW items addressed.
 | # | Issue |
 |---|-------|
 | ~~G1~~ | ~~aiohttp session-per-call in `pricer.py` (minor latency)~~ — **fixed 2026-03-16**: `fetch_spot_prices` and `get_ticker_prices` now share one `aiohttp.ClientSession` per call |
-| ~~G2~~ | ~~`scan()` pagination has no hard upper bound~~ — **fixed 2026-03-16**: `SCAN_MAX_PAGES` env var (default 50) caps pagination; logs warning when hit |
+| ~~G2~~ | ~~`scan()` pagination has no hard upper bound~~ — **fixed 2026-03-16**: `SCAN_MAX_PAGES` env var caps pagination; **default changed to 0 (unlimited) 2026-03-16** after diagnostic showed cap=50 was hiding 76% of qualifying markets (4,408 of 18,812 with liq≥$500) |
 | G3 | ~~No health check / liveness endpoint~~ — GET /health added in dashboard API |
 | ~~G4~~ | ~~No CONFLICT signal notifications~~ — **fixed 2026-03-16**: `src/notifier.py` posts to `SLACK_WEBHOOK_URL` (Slack incoming webhook) when CONFLICT signals are found each cycle; no-op if env var unset |
 | ~~G5~~ | ~~`_classify()` `active=False, closed=False` edge case~~ — **fixed 2026-03-16**: WIN/LOSS now take priority over CLOSED so inactive markets with definitive prices show correct outcome |
@@ -121,7 +121,7 @@ New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack in
 
 - **Tests for sizing (Y1 follow-up):** 10 new pytest tests in `TestConfidenceSizing` covering flat mode, confidence mode per-tier, CONFLICT=0, uppercase env, `PaperTrader._can_trade` rejection of zero-size signal. Total: 84 tests.
 - **G1 — pricer session reuse:** `get_crypto_prices` and `_get_yahoo_price` now accept optional `session` param. `fetch_spot_prices` and `get_ticker_prices` create one shared `aiohttp.ClientSession` and pass it to all sub-calls, eliminating per-request session overhead.
-- **G2 — scan pagination cap:** `SCAN_MAX_PAGES` env var (default 50, ~5000 markets) added to `MarketScanner`. `_paginate` breaks with a warning when the cap is reached. Prevents unbounded fetching if the API changes behavior.
+- **G2 — scan pagination cap:** `SCAN_MAX_PAGES` env var added to `MarketScanner`. `_paginate` breaks with a warning when the cap is reached. Default changed to 0 (unlimited): diagnostic showed Polymarket has ~34,800 markets across 349 pages; cap=50 was seeing only 4,408 of 18,812 qualifying markets (liq≥$500), missing 76%.
 - **G5 — backcheck _classify edge case:** WIN/LOSS now checked before CLOSED. Markets with `active=False, closed=False` but `yes_price` at an extreme now correctly show WIN or LOSS instead of CLOSED.
 
 ### Dashboard + notifier enhancements (2026-03-16)
