@@ -26,8 +26,9 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 # Load .env so PAPER_BALANCE (and any other env) is available when API runs standalone
 load_dotenv()
@@ -47,6 +48,10 @@ app.add_middleware(
     allow_methods=["GET"],
     allow_headers=["*"],
 )
+
+# All API endpoints live under /api so the React frontend can call them
+# via relative /api/* paths whether served from FastAPI or the Vite dev proxy.
+router = APIRouter(prefix="/api")
 
 
 # ---------------------------------------------------------------------------
@@ -154,17 +159,17 @@ def _get_current_prices_from_signals() -> dict[str, dict]:
 # Endpoints
 # ---------------------------------------------------------------------------
 
-@app.get("/")
+@router.get("/")
 def get_root():
-    """Root: point to dashboard and docs."""
+    """API root: links to docs and dashboard."""
     return {
         "message": "Polymarket Bot API",
         "docs": "/docs",
-        "dashboard": "http://localhost:3000",
+        "dashboard": "https://robust-hope-production-9dbe.up.railway.app",
     }
 
 
-@app.get("/prices")
+@router.get("/prices")
 async def get_prices():
     """Live spot prices + 24h change for the ticker bar (BTC, ETH, SOL, XRP, HYPE, Gold, Silver)."""
     try:
@@ -174,7 +179,7 @@ async def get_prices():
         return {}
 
 
-@app.get("/health")
+@router.get("/health")
 def get_health():
     """Bot liveness and summary metrics."""
     last = _read_last_jsonl_line(_SIGNAL_HISTORY)
@@ -230,7 +235,7 @@ def get_health():
     }
 
 
-@app.get("/signals")
+@router.get("/signals")
 def get_signals():
     """Last cycle's top signals, sorted CONFLICT → HIGH → MEDIUM → LOW."""
     last = _read_last_jsonl_line(_SIGNAL_HISTORY)
@@ -251,7 +256,7 @@ def get_signals():
     }
 
 
-@app.get("/portfolio")
+@router.get("/portfolio")
 def get_portfolio():
     """Open positions, balance, and session P&L."""
     positions = _load_open_positions()
@@ -289,6 +294,20 @@ def get_portfolio():
         "halted":           session_pnl <= -10.0,
         "positions":        positions_out,
     }
+
+
+# ---------------------------------------------------------------------------
+# Register router and serve frontend static files
+# ---------------------------------------------------------------------------
+
+app.include_router(router)
+
+# Serve the built React frontend from frontend/dist/ when it exists.
+# This lets the FastAPI process serve both the API (/api/*) and the dashboard (/).
+# Skipped in dev/test environments where the dist hasn't been built yet.
+_DIST = Path("frontend/dist")
+if _DIST.exists():
+    app.mount("/", StaticFiles(directory=str(_DIST), html=True), name="static")
 
 
 # ---------------------------------------------------------------------------

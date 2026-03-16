@@ -4,7 +4,12 @@ import SignalsTable from './components/SignalsTable.jsx'
 import Portfolio from './components/Portfolio.jsx'
 import TickerBar from './components/TickerBar.jsx'
 
-const API = '/api'
+// In dev the Vite proxy rewrites /api/* → http://localhost:8000/*.
+// In production VITE_API_URL is set to the Railway server base URL so
+// absolute URLs work whether the frontend is served from FastAPI or a CDN.
+const API = import.meta.env.VITE_API_URL
+  ? `${import.meta.env.VITE_API_URL}/api`
+  : '/api'
 const FETCH_TIMEOUT_MS = 20_000
 
 function fetchWithTimeout(url, opts = {}) {
