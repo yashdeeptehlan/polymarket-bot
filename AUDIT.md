@@ -179,6 +179,38 @@ New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack in
 
 84/84 tests passing.
 
+### Data collection mode + averaging down + category detection (2026-03-16)
+
+**Data collection mode (paper_trade.py, bot.py, signals.py):**
+- Removed 3-trades-per-cycle cap; bot now executes any HIGH confidence signal that passes all guards (re-entry guard + dedup guard)
+- Default trade size changed to `$1.0` flat across all tiers (`SIGNAL_SIZE=1.0`, `SIGNAL_SIZE_HIGH/MEDIUM/LOW=1.0`)
+- Re-entry guard: `can_reenter(market_id, current_price)` — allows re-entry only if price moved >0.03 from last entry (`_last_entry_price` dict tracks per-market)
+- Two-speed scheduler: full rescan every `CYCLE_INTERVAL_MINUTES=30` min; lightweight position-only check every `POSITION_CHECK_INTERVAL_MINUTES=5` min (no signal scan, just close resolved + refresh portfolio snapshot)
+
+**Averaging down (paper_trade.py, bot.py, .env.example):**
+- New `AVERAGING_DOWN=false` env var (off by default)
+- Conditions: max 2 entries per market, price improved >0.05 from first entry, `end_date` >5 days away, spot still confirms thesis (not CONFLICT), total USDC per market ≤ `AVERAGING_DOWN_MAX_TOTAL=10.0`
+- Second `event=open` for same market is merged into weighted-average position during `_load_positions()` JSONL replay (backward-compatible)
+- Dashboard `BotPerformance.jsx` shows AVG-DN ON/OFF badge with `?` tooltip explaining the feature
+
+**Category detection (signals.py, paper_trade.py, bot.py, api.py, frontend):**
+- New `_detect_category(question)` static method on `SignalEngine`; categories: CRYPTO / POLITICS / MACRO / SPORTS / TECH / OTHER
+- Regex patterns ordered CRYPTO-first to win ties (e.g. "BTC vs NFL Super Bowl" → CRYPTO)
+- `Signal` dataclass gains `category: str = field(default="OTHER")` (backward-compatible)
+- `Position`, `ClosedTrade` gain `category: str = ""` — written to JSONL, restored on replay
+- `bot.py` snapshots, `api.py` responses, and all dashboard tables propagate `category`
+- `_load_closed_trades()` calls `rec.setdefault("category", "")` for JSONL backward-compat
+- Dashboard: category badge column in Live Trades, Signals, and Trade History tables; per-category CSS colors (CRYPTO=blue, POLITICS=purple, MACRO=yellow, SPORTS=orange, TECH=teal, OTHER=grey)
+
+**Dashboard panel redesign (BotPerformance.jsx, LiveTrades.jsx, SignalsTable.jsx, DeprecatedTrades.jsx, App.jsx, App.css):**
+- New `BotPerformance.jsx` Panel 1 (always visible): 8 performance stats (W/L, win rate, profit factor, best/worst trade, total P&L, avg duration, active since) + AVG-DN badge with tooltip
+- Live Trades: added Category + Confidence columns; row coloring (`row-win`/`row-loss` subtle tint)
+- SignalsTable: added Category column
+- Trade History (`DeprecatedTrades.jsx`): added Category, ROI%, Duration columns; Win/Loss counts in panel header; rows clickable; sorted newest-first
+- Panel order: BotPerformance → Live Trades → Signals this cycle → Portfolio stats → Trade History
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
 All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.

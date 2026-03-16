@@ -14,10 +14,8 @@ export default function SignalsTable({ signals, loading, positions }) {
     return <div className="empty-state">No signals for the current cycle.</div>
   }
 
-  // Build set of market_ids with open positions — those are shown in Panel 1
   const openIds = new Set((positions ?? []).map(p => p.market_id).filter(Boolean))
 
-  // Sort: CONFLICT → HIGH → MEDIUM → LOW, then edge desc within tier
   const TIER = { CONFLICT: 0, HIGH: 1, MEDIUM: 2, LOW: 3 }
   const pending = [...signals]
     .filter(s => !openIds.has(s.market_id))
@@ -37,20 +35,22 @@ export default function SignalsTable({ signals, loading, positions }) {
           <tr>
             <th>Confidence</th>
             <th>Side</th>
-            <th>Question</th>
-            <th>YES price</th>
+            <th>Market</th>
+            <th>Cat</th>
+            <th>YES Price</th>
             <th>Edge</th>
-            <th>Spot vs target</th>
+            <th>Spot vs Target</th>
             <th>Ends</th>
           </tr>
         </thead>
         <tbody>
           {pending.map((s, i) => {
-            const pvt = s.price_vs_target
+            const pvt      = s.price_vs_target
             const pvtClass = pvt > 0 ? 'positive' : pvt < 0 ? 'negative' : ''
-            const pvtStr = pvt != null
+            const pvtStr   = pvt != null
               ? `${pvt >= 0 ? '+' : ''}${(pvt * 100).toFixed(1)}%`
               : '—'
+            const cat      = s.category || ''
 
             return (
               <tr key={s.market_id ?? i} className={`conf-${s.confidence}`}>
@@ -67,8 +67,13 @@ export default function SignalsTable({ signals, loading, positions }) {
                     rel="noopener noreferrer"
                     className="market-link"
                   >
-                    {s.question?.length > 74 ? s.question.slice(0, 74) + '…' : s.question}
+                    {s.question?.length > 68 ? s.question.slice(0, 68) + '…' : s.question}
                   </a>
+                </td>
+                <td>
+                  {cat && (
+                    <span className={`cat-badge cat-${cat.toLowerCase()}`}>{cat}</span>
+                  )}
                 </td>
                 <td className="mono">{s.yes_price?.toFixed(3) ?? '—'}</td>
                 <td className="mono dim">{s.edge != null ? `+${s.edge.toFixed(4)}` : '—'}</td>

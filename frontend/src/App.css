@@ -511,3 +511,84 @@ tbody tr.conf-LOW      { border-left-color: #30363d; }
 
   .question-cell { max-width: 130px; }
 }
+
+/* ── Row coloring for live trades ───────────────────────────────────────── */
+.row-win  { background: rgba(63,185,80,0.05) !important; }
+.row-loss { background: rgba(248,81,73,0.05) !important; }
+
+/* ── Category badges ────────────────────────────────────────────────────── */
+.cat-badge {
+  display: inline-block;
+  padding: 0.1rem 0.35rem;
+  border-radius: 3px;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  text-transform: uppercase;
+}
+.cat-crypto   { background: #0d2038; color: #58a6ff; }
+.cat-politics { background: #240d38; color: #d2a8ff; }
+.cat-macro    { background: #2d1a06; color: #d29922; }
+.cat-sports   { background: #0d2d1a; color: #3fb950; }
+.cat-tech     { background: #0d2d2a; color: #39d353; }
+.cat-other    { background: #1c1c24; color: #8b949e; }
+
+/* ── Bot Performance panel ──────────────────────────────────────────────── */
+.panel-performance { border-color: #1f6feb; }
+.panel-performance .panel-header { border-bottom-color: #1f6feb; }
+
+.performance-stats {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 0;
+  border-top: 1px solid #21262d;
+}
+.perf-stat {
+  padding: 0.6rem 0.75rem;
+  border-right: 1px solid #21262d;
+  text-align: center;
+}
+.perf-stat:last-child { border-right: none; }
+.perf-label {
+  font-size: 8px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #484f58;
+  margin-bottom: 0.2rem;
+}
+.perf-value {
+  font-size: 13px;
+  font-weight: 700;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  color: #e6edf3;
+}
+.perf-sub {
+  font-size: 9px;
+  color: #484f58;
+  margin-top: 0.1rem;
+}
+
+/* Averaging down badge in performance panel */
+.avg-down-badge {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0.1rem 0.5rem;
+  border-radius: 3px;
+  cursor: help;
+  letter-spacing: 0.05em;
+}
+.avg-down-on  { background: #0d2d1a; color: #3fb950; border: 1px solid #238636; }
+.avg-down-off { background: #1c1c24; color: #484f58; border: 1px solid #30363d; }
+
+@media (max-width: 768px) {
+  .performance-stats { grid-template-columns: repeat(4, 1fr); }
+  .perf-stat { border-bottom: 1px solid #21262d; }
+  .perf-stat:nth-child(4) { border-right: none; }
+}
+@media (max-width: 480px) {
+  .performance-stats { grid-template-columns: repeat(2, 1fr); }
+  .perf-stat:nth-child(even) { border-right: none; }
+  .perf-stat:nth-child(4) { border-right: 1px solid #21262d; }
+}

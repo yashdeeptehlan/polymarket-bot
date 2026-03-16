@@ -52,7 +52,7 @@ Each cycle runs in this order:
    └─ Enrich: fetch live spot prices, compute confidence (CONFLICT/HIGH/MEDIUM/LOW)
    └─ Sort: CONFLICT → HIGH → MEDIUM → LOW, then by edge
 
-4. PaperTrader.execute() — HIGH confidence only, max 3 per cycle
+4. PaperTrader.execute() — HIGH confidence only; re-entry guard; averaging-down if AVERAGING_DOWN=true
 ```
 
 ## Confidence Tiers
@@ -124,9 +124,10 @@ Open [http://localhost:3000](http://localhost:3000). The frontend proxies `/api`
 
 **Dashboard features:**
 - **Live ticker bar** — BTC, ETH, SOL, XRP, HYPE, Gold, Silver prices with 24h % change, refreshed every 30 seconds. Each asset links to TradingView.
-- **Panel 1 — Live Trades** — most prominent, top. Open positions with Entry/Current/P&L/Edge/End Date/Status (▲ WIN / ▼ LOSS / ● OPEN). Green accent border. Hidden when no positions.
-- **Panel 2 — Signals this cycle** — pending signals (excludes any already in an open position). CONFLICT badge pulses. ENDS column.
-- **Panel 3 — Deprecated Trades** — collapsible list of closed trades. Reason badges: RESOLVED / STOP LOSS / EXPIRED. Hidden when empty.
+- **Panel 1 — Bot Performance** — always visible. Win/loss, win rate, profit factor, best/worst trade, total P&L, avg hold duration, active since. AVG-DN badge.
+- **Panel 2 — Live Trades** — open positions with Category/Confidence/Entry/Current/P&L/Edge/End Date/Status (▲ WIN / ▼ LOSS / ● OPEN). Row coloring for wins/losses. Hidden when no positions.
+- **Panel 3 — Signals this cycle** — pending signals (excludes any already in an open position). Category column. CONFLICT badge pulses. ENDS column.
+- **Panel 4 — Trade History** — collapsible list of closed trades. Category, ROI%, Duration columns. Win/Loss counts in header. Reason badges: RESOLVED / STOP LOSS / EXPIRED. Hidden when empty.
 - **Telegram alerts** — CONFLICT and HIGH signals trigger instant Telegram messages. Trade placement and 10-cycle heartbeat summaries also sent. Set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in `.env` to enable.
 - **Portfolio P&L** — positions table shows live `Current Price` and `P&L` columns (from latest signal snapshot); stat cards include sparkline indicators.
 - **Status bar** — glowing green dot when bot is running.
@@ -153,14 +154,17 @@ All settings via `.env` (read after startup — overrides apply correctly):
 | `SIGNAL_MIN_LIQUIDITY` | `5000` | Minimum market liquidity in USDC |
 | `SIGNAL_TOP_N` | `20` | Top N signals to return each cycle |
 | `SIGNAL_POOL_SIZE` | `100` | Candidate pool size before EV filter |
-| `SIGNAL_SIZE` | `5.0` | USDC per paper trade |
+| `SIGNAL_SIZE` | `1.0` | USDC per paper trade (flat mode default; $1 for data collection) |
 | `SCANNER_MIN_DAYS_OUT` | `5` | Scanner excludes markets resolving sooner |
 | `MIN_LIQUIDITY` | `500` | Scanner minimum liquidity filter |
 | `PAPER_BALANCE` | `100.0` | Starting balance for paper trading (API dashboard uses this for display) |
 | `SIGNAL_SIZING` | `flat` | `flat` = same size for all tiers; `confidence` = scale by HIGH/MEDIUM/LOW |
-| `SIGNAL_SIZE_HIGH` | `5.0` | USDC per trade for HIGH confidence (when `SIGNAL_SIZING=confidence`) |
-| `SIGNAL_SIZE_MEDIUM` | `3.0` | USDC for MEDIUM (when `SIGNAL_SIZING=confidence`) |
-| `SIGNAL_SIZE_LOW` | `2.0` | USDC for LOW (when `SIGNAL_SIZING=confidence`); CONFLICT = 0, not traded |
+| `SIGNAL_SIZE_HIGH` | `1.0` | USDC per trade for HIGH confidence (when `SIGNAL_SIZING=confidence`) |
+| `SIGNAL_SIZE_MEDIUM` | `1.0` | USDC for MEDIUM (when `SIGNAL_SIZING=confidence`) |
+| `SIGNAL_SIZE_LOW` | `1.0` | USDC for LOW (when `SIGNAL_SIZING=confidence`); CONFLICT = 0, not traded |
+| `POSITION_CHECK_INTERVAL_MINUTES` | `5` | Lightweight position-only check interval (no signal scan) |
+| `AVERAGING_DOWN` | `false` | Enable second-entry averaging down for open positions |
+| `AVERAGING_DOWN_MAX_TOTAL` | `10.0` | Max total USDC per market across all entries |
 | `DISABLE_YAHOO_COMMODITIES` | — | Set to `true` to skip gold/silver prices (Yahoo API can fail outside market hours) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 

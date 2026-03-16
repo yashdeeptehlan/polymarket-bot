@@ -84,6 +84,7 @@ class Signal:
     confidence_reason: str           = field(default="")
     price_vs_target:  Optional[float] = field(default=None)  # (spot-target)/target
     end_date:         str            = field(default="")      # ISO datetime from Gamma API
+    category:         str            = field(default="OTHER") # CRYPTO|POLITICS|MACRO|SPORTS|TECH|OTHER
 
     def pretty(self) -> str:
         bar = "█" * int(self.market_price * 20)
@@ -177,6 +178,33 @@ DOLLAR_RE     = _DOLLAR_RE
 UPWARD_RE     = _UPWARD_RE
 DOWNWARD_RE   = _DOWNWARD_RE
 
+# Category detection — ordered: CRYPTO first (wins over SPORTS for "BTC vs the Super Bowl")
+_CATEGORY_PATTERNS: list[tuple[re.Pattern, str]] = [
+    (re.compile(
+        r'\bBTC\b|bitcoin|\bETH\b|ethereum|\bSOL\b|solana|\bXRP\b|ripple'
+        r'|\bHYPE\b|hyperliquid|\bcrypto\b|\btoken\b',
+        re.IGNORECASE,
+    ), "CRYPTO"),
+    (re.compile(
+        r'\belection\b|\bpresident\b|\bminister\b|\bvote\b|\bcongress\b'
+        r'|\bsenate\b|\btrump\b|\bbiden\b',
+        re.IGNORECASE,
+    ), "POLITICS"),
+    (re.compile(
+        r'\bfed\b|\binflation\b|\bgdp\b|\brecession\b|\brate\b|\btariff\b|\bdollar\b',
+        re.IGNORECASE,
+    ), "MACRO"),
+    (re.compile(
+        r'\bnba\b|\bnfl\b|\bnhl\b|\bmlb\b|\bsoccer\b|\bfootball\b'
+        r'|\btennis\b|\bgolf\b|\bf1\b',
+        re.IGNORECASE,
+    ), "SPORTS"),
+    (re.compile(
+        r'\bai\b|\bapple\b|\bgoogle\b|\bmicrosoft\b|\bopenai\b|\banthropics?\b|\bmeta\b',
+        re.IGNORECASE,
+    ), "TECH"),
+]
+
 
 # ---------------------------------------------------------------------------
 # Engine
@@ -185,7 +213,7 @@ DOWNWARD_RE   = _DOWNWARD_RE
 class SignalEngine:
     def __init__(self):
         self.min_liquidity    = float(os.getenv("SIGNAL_MIN_LIQUIDITY", 5_000))
-        self.recommended_size = float(os.getenv("SIGNAL_SIZE", 5.0))
+        self.recommended_size = float(os.getenv("SIGNAL_SIZE", 1.0))
         self.min_days         = int(os.getenv("SIGNAL_MIN_DAYS", 3))
         self.max_days         = int(os.getenv("SIGNAL_MAX_DAYS", 30))
         self.top_n            = int(os.getenv("SIGNAL_TOP_N", 20))
@@ -193,9 +221,9 @@ class SignalEngine:
         self._now             = lambda: datetime.now(timezone.utc)
         # Sizing: "flat" = same size for all; "confidence" = scale by tier
         self._sizing          = (os.getenv("SIGNAL_SIZING", "flat") or "flat").lower()
-        self._size_high       = float(os.getenv("SIGNAL_SIZE_HIGH", "5.0"))
-        self._size_medium     = float(os.getenv("SIGNAL_SIZE_MEDIUM", "3.0"))
-        self._size_low        = float(os.getenv("SIGNAL_SIZE_LOW", "2.0"))
+        self._size_high       = float(os.getenv("SIGNAL_SIZE_HIGH", "1.0"))
+        self._size_medium     = float(os.getenv("SIGNAL_SIZE_MEDIUM", "1.0"))
+        self._size_low        = float(os.getenv("SIGNAL_SIZE_LOW", "1.0"))
         # CONFLICT not traded; size 0 for display consistency
         self._size_conflict   = 0.0
 
@@ -282,6 +310,14 @@ class SignalEngine:
             if pattern.search(question):
                 return asset
         return None
+
+    @staticmethod
+    def _detect_category(question: str) -> str:
+        """Return a market category string. First match wins; CRYPTO checked before SPORTS."""
+        for pattern, cat in _CATEGORY_PATTERNS:
+            if pattern.search(question):
+                return cat
+        return "OTHER"
 
     @staticmethod
     def _parse_target(question: str) -> Optional[float]:
@@ -462,9 +498,10 @@ class SignalEngine:
             return None
 
         signal_type, market_price, edge, reason = result
+        question = market.get("question", "")
         return Signal(
             market_id=str(market["market_id"]),
-            question=market.get("question", ""),
+            question=question,
             signal_type=signal_type,
             yes_price=yes_price,
             no_price=round(1.0 - yes_price, 6),
@@ -473,6 +510,7 @@ class SignalEngine:
             recommended_size=self.recommended_size,
             reason=reason,
             end_date=end_date,
+            category=self._detect_category(question),
         )
 
     async def evaluate_all(

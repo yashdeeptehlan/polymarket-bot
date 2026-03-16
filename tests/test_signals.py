@@ -461,10 +461,10 @@ class TestConfidenceSizing:
             os.environ.pop("SIGNAL_SIZING", None)
             os.environ.pop("SIGNAL_SIZE", None)
             engine = SignalEngine()
-        # Default SIGNAL_SIZE is 5.0
-        assert engine._size_for_confidence(Confidence.HIGH) == 5.0
-        assert engine._size_for_confidence(Confidence.MEDIUM) == 5.0
-        assert engine._size_for_confidence(Confidence.LOW) == 5.0
+        # Default SIGNAL_SIZE is 1.0 (data-collection mode)
+        assert engine._size_for_confidence(Confidence.HIGH) == 1.0
+        assert engine._size_for_confidence(Confidence.MEDIUM) == 1.0
+        assert engine._size_for_confidence(Confidence.LOW) == 1.0
 
     # ------------------------------------------------------------------
     # confidence mode
@@ -511,17 +511,17 @@ class TestConfidenceSizing:
         assert engine._size_for_confidence(Confidence.CONFLICT) == 5.0
 
     def test_confidence_mode_defaults(self):
-        # No explicit size vars → defaults: HIGH=5, MEDIUM=3, LOW=2
+        # No explicit size vars → defaults all 1.0 (data-collection mode)
         engine = self._engine_with_env(SIGNAL_SIZING="confidence")
-        assert engine._size_for_confidence(Confidence.HIGH) == 5.0
-        assert engine._size_for_confidence(Confidence.MEDIUM) == 3.0
-        assert engine._size_for_confidence(Confidence.LOW) == 2.0
+        assert engine._size_for_confidence(Confidence.HIGH) == 1.0
+        assert engine._size_for_confidence(Confidence.MEDIUM) == 1.0
+        assert engine._size_for_confidence(Confidence.LOW) == 1.0
 
     def test_confidence_mode_uppercase_env_value(self):
         engine = self._engine_with_env(SIGNAL_SIZING="CONFIDENCE")
         # _sizing is lowercased in __init__, so "confidence" mode active
         assert engine._size_for_confidence(Confidence.CONFLICT) == 0.0
-        assert engine._size_for_confidence(Confidence.HIGH) == 5.0
+        assert engine._size_for_confidence(Confidence.HIGH) == 1.0
 
     # ------------------------------------------------------------------
     # PaperTrader rejects zero-size trade

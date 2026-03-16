@@ -127,6 +127,7 @@ async def _run_scan() -> None:
                 "confidence_reason": s.confidence_reason,
                 "price_vs_target":  s.price_vs_target,
                 "end_date":         s.end_date,
+                "category":         s.category,
             }
             for s in signals
         ]
@@ -288,7 +289,8 @@ def _load_closed_trades() -> list[dict]:
                 except json.JSONDecodeError:
                     continue
                 if rec.get("event") == "close":
-                    rec.setdefault("reason", "RESOLVED")  # backward-compat
+                    rec.setdefault("reason", "RESOLVED")   # backward-compat
+                    rec.setdefault("category", "")         # backward-compat
                     closed.append(rec)
     except OSError:
         return []
@@ -437,19 +439,20 @@ async def get_health():
     cache_age   = _cache_age_seconds()
 
     return {
-        "status":               status,
-        "last_cycle_at":        last_cycle_at,
+        "status":                 status,
+        "last_cycle_at":          last_cycle_at,
         "last_cycle_ago_seconds": last_cycle_ago,
-        "cycles_run":           cycles_run,
-        "market_count":         market_count,
-        "signal_count":         signal_count,
-        "conflict_count":       conflict_count,
-        "high_count":           high_count,
-        "open_positions":       len(positions),
-        "session_pnl":          session_pnl,
-        "halted":               session_pnl <= -10.0,
-        "cache_age_seconds":    cache_age,
-        "data_source":          data_source,
+        "cycles_run":             cycles_run,
+        "market_count":           market_count,
+        "signal_count":           signal_count,
+        "conflict_count":         conflict_count,
+        "high_count":             high_count,
+        "open_positions":         len(positions),
+        "session_pnl":            session_pnl,
+        "halted":                 session_pnl <= -10.0,
+        "cache_age_seconds":      cache_age,
+        "data_source":            data_source,
+        "averaging_down_enabled": os.getenv("AVERAGING_DOWN", "false").lower() == "true",
     }
 
 
@@ -536,6 +539,7 @@ async def get_portfolio():
             "shares":        shares,
             "opened_at":     p.get("opened_at"),
             "end_date":      p.get("end_date", ""),
+            "category":      p.get("category", ""),
         })
 
     return {

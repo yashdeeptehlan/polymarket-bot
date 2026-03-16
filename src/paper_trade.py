@@ -39,11 +39,12 @@ class Position:
     market_id: str
     question: str
     signal_type: str        # "YES" or "NO"
-    entry_price: float      # price paid per share
-    size_usdc: float        # USDC spent
-    shares: float           # size_usdc / entry_price
-    opened_at: str          # ISO timestamp
-    end_date: str = ""      # market end date from Gamma API
+    entry_price: float      # price paid per share (weighted avg when averaged down)
+    size_usdc: float        # total USDC spent
+    shares: float           # total shares held
+    opened_at: str          # ISO timestamp of first entry
+    end_date: str  = ""     # market end date from Gamma API
+    category: str  = ""     # CRYPTO|POLITICS|MACRO|SPORTS|TECH|OTHER
 
 
 @dataclass
@@ -58,7 +59,8 @@ class ClosedTrade:
     pnl: float
     opened_at: str
     closed_at: str
-    reason: str = "RESOLVED"  # "RESOLVED" | "STOP_LOSS" | "EXPIRED"
+    reason: str    = "RESOLVED"  # "RESOLVED" | "STOP_LOSS" | "EXPIRED"
+    category: str  = ""          # CRYPTO|POLITICS|MACRO|SPORTS|TECH|OTHER
 
 
 # ---------------------------------------------------------------------------
@@ -78,6 +80,12 @@ class PaperTrader:
         self.trade_log_path = _data / "paper_trades.jsonl"
         self._session_file  = _data / "session.json"
 
+        # Re-entry and averaging-down tracking
+        self._last_entry_price: dict[str, float] = {}  # market_id -> last entry price
+        self._entry_counts: dict[str, int] = {}        # market_id -> number of open entries
+        self._averaging_down = os.getenv("AVERAGING_DOWN", "false").lower() == "true"
+        self._max_position_total = float(os.getenv("AVERAGING_DOWN_MAX_TOTAL", "10.0"))
+
         # Replay full history to restore correct balance and open positions
         self.balance: float = float(os.getenv("PAPER_BALANCE", _STARTING_BALANCE))
         self._load_positions()
@@ -91,14 +99,21 @@ class PaperTrader:
         """
         Replay the full trade log to restore open positions and compute the
         correct running balance (including realized P&L from closed trades).
+        A second open event for the same market while still open is treated as
+        an averaging-down entry: positions are merged with weighted-avg entry price.
         """
+        # Ensure tracking dicts exist (safe when called via __new__ in tests)
+        if not hasattr(self, "_last_entry_price"):
+            self._last_entry_price = {}
+        if not hasattr(self, "_entry_counts"):
+            self._entry_counts = {}
+
         if not self.trade_log_path.exists():
             return
 
         initial_balance = float(os.getenv("PAPER_BALANCE", _STARTING_BALANCE))
         running_balance = initial_balance
         opened: dict[str, dict] = {}
-        open_counts: dict[str, int] = {}
 
         with self.trade_log_path.open() as f:
             for line in f:
@@ -112,12 +127,30 @@ class PaperTrader:
                 mid = record.get("market_id")
                 ev  = record.get("event")
                 if ev == "open":
-                    opened[mid] = record
-                    open_counts[mid] = open_counts.get(mid, 0) + 1
                     running_balance -= record["size_usdc"]
+                    self._last_entry_price[mid] = record["entry_price"]
+                    if mid in opened:
+                        # Second entry (averaging down) — merge into weighted avg
+                        prev = opened[mid]
+                        new_shares   = record["shares"]
+                        total_shares = round(prev["shares"] + new_shares, 6)
+                        avg_price    = round(
+                            (prev["entry_price"] * prev["shares"] + record["entry_price"] * new_shares)
+                            / total_shares, 6
+                        )
+                        opened[mid] = {
+                            **prev,
+                            "entry_price": avg_price,
+                            "size_usdc":   prev["size_usdc"] + record["size_usdc"],
+                            "shares":      total_shares,
+                        }
+                        self._entry_counts[mid] = self._entry_counts.get(mid, 1) + 1
+                    else:
+                        opened[mid] = record
+                        self._entry_counts[mid] = 1
                 elif ev == "close":
                     opened.pop(mid, None)
-                    open_counts.pop(mid, None)
+                    self._entry_counts.pop(mid, None)
                     # Return stake + realized P&L
                     running_balance += record["size_usdc"] + record["pnl"]
 
@@ -133,13 +166,14 @@ class PaperTrader:
                 shares=r["shares"],
                 opened_at=r["opened_at"],
                 end_date=r.get("end_date", ""),
+                category=r.get("category", ""),
             )
 
-        dupes = {mid: n for mid, n in open_counts.items() if n > 1}
-        if dupes:
+        unexpected_dupes = {mid: n for mid, n in self._entry_counts.items() if n > 2}
+        if unexpected_dupes:
             logger.warning(
-                f"[PaperTrader] {len(dupes)} market(s) with duplicate open events "
-                f"(duplicate guard missed): {list(dupes.keys())}"
+                f"[PaperTrader] {len(unexpected_dupes)} market(s) with >2 open entries "
+                f"(max is 2): {list(unexpected_dupes.keys())}"
             )
 
         if self.positions:
@@ -188,16 +222,53 @@ class PaperTrader:
         """True when the daily loss limit has been breached."""
         return self.session_pnl <= _DAILY_LOSS_LIMIT
 
+    def can_reenter(self, market_id: str, current_price: float) -> bool:
+        """True if this market has never been traded, or price moved >0.03 from last entry."""
+        last = self._last_entry_price.get(market_id)
+        if last is None:
+            return True
+        return abs(current_price - last) > 0.03
+
     def _can_trade(self, signal: Signal) -> str | None:
-        """Return a rejection reason string, or None if OK to trade."""
+        """Return a rejection reason string, or None if OK to trade (balance/halt/size checks only)."""
         if self.halted:
             return f"daily loss limit reached (session P&L ${self.session_pnl:.2f})"
         if signal.recommended_size <= 0:
             return "recommended size is zero (e.g. CONFLICT tier not traded)"
-        if signal.market_id in self.positions:
-            return "already have an open position in this market"
         if signal.recommended_size > self.balance:
             return f"insufficient balance (${self.balance:.2f} < ${signal.recommended_size:.2f})"
+        return None
+
+    def _can_average_down(self, signal: Signal, position: Position) -> str | None:
+        """Return a rejection reason, or None if averaging down is allowed."""
+        if self._entry_counts.get(signal.market_id, 1) >= 2:
+            return "max entries (2) already reached"
+        # Price must have moved in our favour by >0.05
+        if signal.signal_type.value == "YES":
+            improvement = position.entry_price - signal.market_price  # lower YES is better
+        else:
+            improvement = signal.market_price - position.entry_price  # higher NO (lower YES) is better
+        if improvement <= 0.05:
+            return f"price improvement {improvement:.3f} <= 0.05 required"
+        # End date must be >5 days away
+        if position.end_date:
+            try:
+                end_dt = datetime.fromisoformat(position.end_date.replace("Z", "+00:00"))
+                days_left = (end_dt - datetime.now(timezone.utc)).total_seconds() / 86_400
+                if days_left <= 5:
+                    return f"end date too close ({days_left:.1f}d, need >5)"
+            except ValueError:
+                pass
+        # Total position must stay within max
+        if position.size_usdc + signal.recommended_size > self._max_position_total:
+            return (
+                f"would exceed max ${self._max_position_total:.0f} total "
+                f"(current ${position.size_usdc:.2f})"
+            )
+        # Thesis must still be confirmed (not CONFLICT)
+        from .signals import Confidence
+        if signal.confidence == Confidence.CONFLICT:
+            return "thesis contradicted (CONFLICT confidence)"
         return None
 
     # ------------------------------------------------------------------
@@ -208,11 +279,24 @@ class PaperTrader:
         """
         Simulate buying the signalled outcome at market_price.
         Returns True if the trade was placed, False if rejected.
+        If a position already exists and AVERAGING_DOWN=true, executes a second entry
+        with weighted-average price update.
         """
         rejection = self._can_trade(signal)
         if rejection:
             logger.debug(f"[{signal.market_id}] trade skipped — {rejection}")
             return False
+
+        # Handle existing position: averaging down or hard reject
+        if signal.market_id in self.positions:
+            if not self._averaging_down:
+                logger.debug(f"[{signal.market_id}] trade skipped — already have an open position")
+                return False
+            avg_rejection = self._can_average_down(signal, self.positions[signal.market_id])
+            if avg_rejection:
+                logger.debug(f"[{signal.market_id}] avg-down skipped — {avg_rejection}")
+                return False
+            return await self._execute_average_down(signal)
 
         size = signal.recommended_size
         entry_price = signal.market_price
@@ -228,9 +312,12 @@ class PaperTrader:
             shares=shares,
             opened_at=now,
             end_date=getattr(signal, "end_date", ""),
+            category=getattr(signal, "category", ""),
         )
         self.positions[signal.market_id] = position
         self.balance -= size
+        self._last_entry_price[signal.market_id] = entry_price
+        self._entry_counts[signal.market_id] = 1
 
         logger.info(
             f"[PAPER] OPEN  BUY {signal.signal_type.value:<3} "
@@ -242,6 +329,47 @@ class PaperTrader:
         await self._log_trade({
             "event": "open",
             **asdict(position),
+        })
+        return True
+
+    async def _execute_average_down(self, signal: Signal) -> bool:
+        """Add a second entry to an existing position via weighted-average merge."""
+        position    = self.positions[signal.market_id]
+        size        = signal.recommended_size
+        entry_price = signal.market_price
+        new_shares  = round(size / entry_price, 6)
+
+        total_shares = round(position.shares + new_shares, 6)
+        avg_entry    = round(
+            (position.entry_price * position.shares + entry_price * new_shares) / total_shares, 6
+        )
+
+        position.entry_price = avg_entry
+        position.shares      = total_shares
+        position.size_usdc   = round(position.size_usdc + size, 4)
+        self.balance        -= size
+        self._last_entry_price[signal.market_id] = entry_price
+        self._entry_counts[signal.market_id] = self._entry_counts.get(signal.market_id, 1) + 1
+
+        logger.info(
+            f"[PAPER] AVG-DN BUY {signal.signal_type.value:<3} "
+            f"| ${size:.2f} @ {entry_price:.3f} "
+            f"| avg_entry={avg_entry:.3f} total_shares={total_shares:.4f} "
+            f"| {signal.question[:45]}"
+        )
+
+        await self._log_trade({
+            "event":       "open",
+            "market_id":   signal.market_id,
+            "question":    signal.question,
+            "signal_type": signal.signal_type.value,
+            "entry_price": entry_price,
+            "size_usdc":   size,
+            "shares":      new_shares,
+            "opened_at":   datetime.now(timezone.utc).isoformat(),
+            "end_date":    getattr(signal, "end_date", ""),
+            "category":    getattr(signal, "category", ""),
+            "avg_down":    True,
         })
         return True
 
@@ -277,6 +405,8 @@ class PaperTrader:
         self.session_pnl += pnl
         self._save_session_pnl()
 
+        self._entry_counts.pop(market_id, None)  # reset on close
+
         closed = ClosedTrade(
             market_id=position.market_id,
             question=position.question,
@@ -289,6 +419,7 @@ class PaperTrader:
             opened_at=position.opened_at,
             closed_at=now,
             reason=reason,
+            category=position.category,
         )
         self.closed_trades.append(closed)
 

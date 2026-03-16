@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: three panels (Live Trades / Signals / Deprecated Trades + portfolio stats), mobile responsive. Stop-loss on YES/NO positions configurable via `STOP_LOSS_THRESHOLD`. Telegram alerts for CONFLICT/HIGH/stop-loss/trade/cycle. Railway private networking via `BOT_INTERNAL_URL`. SQLite state store at `/data/bot.db`. Persistent files use `get_data_dir()` → `/data` (Railway volume) or `logs/` (local). `SCAN_MAX_PAGES` default is 0 (unlimited) — Polymarket has ~34,800 markets across 349 pages; the old cap=50 was missing 76% of qualifying markets. See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Default trade size $1.0 flat (data-collection mode). Two-speed loop: 30-min full scan + 5-min position check. Averaging down gated by `AVERAGING_DOWN=false`. Category detection: CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER. Dashboard: 5 panels (BotPerformance / Live Trades / Signals / Portfolio stats / Trade History), all with category columns. Stop-loss configurable via `STOP_LOSS_THRESHOLD`. Telegram alerts. Railway private networking via `BOT_INTERNAL_URL`. SQLite state store at `/data/bot.db`. Persistent files use `get_data_dir()`. `SCAN_MAX_PAGES=0` (unlimited). See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 
@@ -42,14 +42,20 @@ Note: pytest runs take ~2–3 minutes due to import overhead from the large venv
 
 The bot is a single async pipeline that runs on a configurable interval:
 
+Two-speed loop (see `run()` in bot.py):
+- **Full cycle** (every `CYCLE_INTERVAL_MINUTES=30`): scan + signals + execute
+- **Position check** (every `POSITION_CHECK_INTERVAL_MINUTES=5`): close resolved + refresh portfolio snapshot only
+
+Full cycle pipeline:
 ```
-_close_resolved_positions()   ← auto-closes positions at threshold prices
+_close_resolved_positions()   ← auto-closes positions at threshold prices + stop-loss
     ↓
 MarketScanner.scan()          ← paginates Gamma API, deduplicates, filters
     ↓
-SignalEngine.evaluate_all()   ← filters, enriches with spot prices, ranks
+SignalEngine.evaluate_all()   ← filters, enriches with spot prices, ranks, detects category
     ↓
-PaperTrader.execute()         ← paper trades (size from SIGNAL_SIZE or SIGNAL_SIZING=confidence), HIGH confidence only
+PaperTrader.execute()         ← paper trades HIGH only; re-entry guard (>0.03 price move);
+                                  averaging-down path if AVERAGING_DOWN=true
 ```
 
 **Critical constraint:** All `os.getenv()` calls that should be configurable via `.env` must live inside `__init__()` methods, not at module level. `load_dotenv()` runs in `bot.main()` — any module-level `os.getenv()` call executes before `.env` is loaded and silently ignores overrides. Exception: `src/api.py` calls `load_dotenv()` at import so the API can run standalone (uvicorn) and still read `.env` for `PAPER_BALANCE`.
@@ -70,15 +76,16 @@ Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Do
 - `TickerBar.jsx` — sticky bar below header; 30s auto-refresh via separate `useEffect`; each asset links to TradingView.
 - `Portfolio.jsx` — stat cards include SVG sparklines (deterministic visual, seeded from market_id; not real data); positions table has Current Price + P&L columns.
 - `StatusBar.jsx` — `status-dot-running` CSS class triggers green glow pulse animation.
-- `LiveTrades.jsx` — Panel 1 (top, green accent). Shows open positions from `portfolio.positions`. Columns: Question/Side/Entry/Current/P&L/Edge/End Date/Opened/Status. Edge cross-referenced from current signals. Status badge: ▲ WIN / ▼ LOSS / ● OPEN. Hidden when no positions.
-- `SignalsTable.jsx` — Panel 2. Accepts `positions` prop; filters out market_ids with open positions so only pending signals show. "Ends" column (formatted "Mar 21").
-- `DeprecatedTrades.jsx` — Panel 3 (bottom, collapsible, collapsed by default). Shows `portfolio.closed_positions`. Reason badges: RESOLVED / STOP LOSS / EXPIRED. Hidden when empty.
-- `App.css` — trading terminal palette (`#0a0e1a` base); CONFLICT badge `conflict-pulse` animation; vertical grid lines on table cells; HIGH/MEDIUM badge glow via `box-shadow`; mobile breakpoints at 768px and 480px (ticker bar wraps, stat cards 2-column grid, tables scroll horizontally).
+- `BotPerformance.jsx` — Panel 1 (always visible). 8 perf stats (W/L, win rate, profit factor, best/worst trade, total P&L, avg duration, active since). AVG-DN ON/OFF badge with `?` tooltip.
+- `LiveTrades.jsx` — Panel 2 (green accent, hidden when no positions). Category + Confidence columns; `row-win`/`row-loss` row tints; whole row clickable.
+- `SignalsTable.jsx` — Panel 3. Category column. Accepts `positions` prop; shows only pending signals (not already in open positions). "Ends" column.
+- `DeprecatedTrades.jsx` — Panel 4 (collapsible, collapsed by default). Category, ROI%, Duration columns. Win/Loss count in header. Sorted newest-first. Reason badges: RESOLVED / STOP LOSS / EXPIRED.
+- `App.css` — trading terminal palette (`#0a0e1a` base); `row-win`/`row-loss` subtle tints; `cat-badge` per-category colors; CONFLICT `conflict-pulse` animation; HIGH/MEDIUM badge glow; mobile breakpoints at 768px / 480px.
 
 ### Data flow between modules
 
 - `scanner.py` → produces `list[dict]` with keys: `market_id`, `question`, `yes_price`, `no_price`, `volume`, `liquidity`, `end_date`
-- `signals.py` consumes that list, produces `list[Signal]` dataclasses
+- `signals.py` consumes that list, produces `list[Signal]` dataclasses; `Signal` includes `category` (CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER) from `_detect_category()`
 - `paper_trade.py` consumes `Signal` objects, persists to `logs/paper_trades.jsonl` (JSONL, append-only, `event=open|close`)
 - `notifier.py` receives CONFLICT/HIGH signals, trade events, and cycle summary each cycle; sends Telegram messages if `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` set; no-op otherwise
 - `state_store.py` — SQLite key-value store; writes `signals`, `portfolio`, `health` after each cycle; DB at `/data/bot.db` → `logs/bot.db` fallback
@@ -112,7 +119,7 @@ Find the service name in Railway dashboard → bot service → Settings → Serv
 
 Sort order: `CONFLICT → HIGH → MEDIUM → LOW`, then by edge within tier.
 
-`Signal` dataclass includes `end_date: str` (ISO datetime from Gamma API, e.g. `"2026-03-21T00:00:00Z"`). Serialized in signal history, API cache, and paper trade log. Shown as "Mar 21" in the dashboard.
+`Signal` dataclass includes `end_date: str` (ISO datetime from Gamma API, e.g. `"2026-03-21T00:00:00Z"`) and `category: str` (CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER). Both serialized in signal history, API cache, and paper trade log. `end_date` shown as "Mar 21" in the dashboard.
 
 ### Price enrichment details
 
@@ -159,7 +166,7 @@ All tests mock network calls. Run with `pytest tests/ -v`.
 
 ## Known open issues
 
-See `AUDIT.md` for the full prioritized issue list. All YELLOW and G1/G2/G4/G5 items addressed. Position sizing: `SIGNAL_SIZING=confidence` + `SIGNAL_SIZE_HIGH/MEDIUM/LOW`. Pagination: `SCAN_MAX_PAGES` (default 50). Notifications: `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` for Telegram alerts. Live trading structure: set `LIVE_TRADE=true` + API credentials when ready to execute real orders (CLOB execution stubbed in `src/live_trade.py`).
+See `AUDIT.md` for the full prioritized issue list. All YELLOW and G1/G2/G4/G5 items addressed. Position sizing: `SIGNAL_SIZING=confidence` + `SIGNAL_SIZE_HIGH/MEDIUM/LOW` (default all $1.0 for data collection). Averaging down: `AVERAGING_DOWN=true` + `AVERAGING_DOWN_MAX_TOTAL`. Pagination: `SCAN_MAX_PAGES=0` (unlimited). Notifications: `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`. Live trading: set `LIVE_TRADE=true` + API credentials (CLOB execution stubbed in `src/live_trade.py`).
 
 ## Commit rules
 

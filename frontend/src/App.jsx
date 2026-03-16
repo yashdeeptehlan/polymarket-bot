@@ -5,10 +5,8 @@ import Portfolio from './components/Portfolio.jsx'
 import TickerBar from './components/TickerBar.jsx'
 import LiveTrades from './components/LiveTrades.jsx'
 import DeprecatedTrades from './components/DeprecatedTrades.jsx'
+import BotPerformance from './components/BotPerformance.jsx'
 
-// In dev the Vite proxy rewrites /api/* → http://localhost:8000/*.
-// In production VITE_API_URL is set to the Railway server base URL so
-// absolute URLs work whether the frontend is served from FastAPI or a CDN.
 const API = import.meta.env.VITE_API_URL
   ? `${import.meta.env.VITE_API_URL}/api`
   : '/api'
@@ -68,19 +66,20 @@ export default function App() {
     }
   }, [])
 
-  // Initial load + 60s auto-refresh for main data
   useEffect(() => {
     fetchAll()
     const id = setInterval(fetchAll, 60_000)
     return () => clearInterval(id)
   }, [fetchAll])
 
-  // Separate 30s ticker refresh
   useEffect(() => {
     fetchPrices()
     const id = setInterval(fetchPrices, 30_000)
     return () => clearInterval(id)
   }, [fetchPrices])
+
+  const signalList  = signals?.signals ?? []
+  const positionList = portfolio?.positions ?? []
 
   return (
     <div className="app">
@@ -118,22 +117,27 @@ export default function App() {
       <StatusBar health={health} />
 
       <main>
-        {/* Panel 1 — Live Trades (only when positions exist) */}
-        {portfolio?.positions?.length > 0 && (
+        {/* Panel 1 — Bot Performance (always visible) */}
+        <section>
+          <BotPerformance portfolio={portfolio} health={health} />
+        </section>
+
+        {/* Panel 2 — Live Trades (only when positions exist) */}
+        {positionList.length > 0 && (
           <section>
             <LiveTrades
-              positions={portfolio.positions}
-              signals={signals?.signals ?? []}
+              positions={positionList}
+              signals={signalList}
             />
           </section>
         )}
 
-        {/* Panel 2 — Signals this cycle */}
+        {/* Panel 3 — Signals this cycle */}
         <section>
           <div className="section-header">
             <h2>
-              Signals this cycle
-              {signals?.cycle ? ` — Cycle ${signals.cycle}` : ''}
+              &#128225; SIGNALS THIS CYCLE
+              {signals?.cycle ? ` — CYCLE ${signals.cycle}` : ''}
             </h2>
             {signals?.timestamp && (
               <span className="section-meta">
@@ -142,9 +146,9 @@ export default function App() {
             )}
           </div>
           <SignalsTable
-            signals={signals?.signals ?? []}
+            signals={signalList}
             loading={!signals}
-            positions={portfolio?.positions ?? []}
+            positions={positionList}
           />
         </section>
 
@@ -156,7 +160,7 @@ export default function App() {
           <Portfolio portfolio={portfolio} />
         </section>
 
-        {/* Panel 3 — Deprecated Trades (collapsible) */}
+        {/* Panel 4 — Trade History (collapsible) */}
         {portfolio?.closed_positions?.length > 0 && (
           <section>
             <DeprecatedTrades closed={portfolio.closed_positions} />

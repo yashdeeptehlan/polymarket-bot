@@ -111,6 +111,7 @@ async def _append_signal_history(
                 "price_vs_target": s.price_vs_target,
                 "confidence_reason": s.confidence_reason,
                 "end_date":        s.end_date,
+                "category":        s.category,
             }
             for s in signals
         ],
@@ -125,10 +126,12 @@ async def _append_signal_history(
 
 class Bot:
     def __init__(self):
-        self._cycle_interval      = int(os.getenv("CYCLE_INTERVAL_MINUTES", 30))
-        self._paper_mode          = os.getenv("PAPER_TRADE", "true").lower() == "true"
-        self._live_mode           = os.getenv("LIVE_TRADE", "false").lower() == "true"
-        self._stop_loss_threshold = float(os.getenv("STOP_LOSS_THRESHOLD", "0.10"))
+        self._cycle_interval           = int(os.getenv("CYCLE_INTERVAL_MINUTES", 30))
+        self._position_check_interval  = int(os.getenv("POSITION_CHECK_INTERVAL_MINUTES", 5))
+        self._paper_mode               = os.getenv("PAPER_TRADE", "true").lower() == "true"
+        self._live_mode                = os.getenv("LIVE_TRADE", "false").lower() == "true"
+        self._stop_loss_threshold      = float(os.getenv("STOP_LOSS_THRESHOLD", "0.10"))
+        self._averaging_down_enabled   = os.getenv("AVERAGING_DOWN", "false").lower() == "true"
         self.scanner         = MarketScanner()
         self.signal_engine   = SignalEngine()
         # Select trader: live (gated by LIVE_TRADE=true) or paper (default)
@@ -302,17 +305,25 @@ class Bot:
                     "confidence_reason": s.confidence_reason,
                     "price_vs_target":   s.price_vs_target,
                     "end_date":          s.end_date,
+                    "category":          s.category,
                 }
                 for s in signals
             ],
         }
 
-    def _snapshot_portfolio(self, signals: list[Signal]) -> dict:
-        # Build price lookup from current signals
-        price_map = {
-            s.market_id: {"yes_price": s.yes_price, "no_price": s.no_price}
-            for s in signals
-        }
+    def _snapshot_portfolio(self, signals: list[Signal] | None = None) -> dict:
+        # Build price lookup — prefer live signals, fall back to cached snapshot
+        if signals:
+            price_map = {
+                s.market_id: {"yes_price": s.yes_price, "no_price": s.no_price}
+                for s in signals
+            }
+        else:
+            price_map = {
+                sig["market_id"]: {"yes_price": sig.get("yes_price"), "no_price": sig.get("no_price")}
+                for sig in self._internal_state.get("signals", {}).get("signals", [])
+                if sig.get("market_id")
+            }
         starting_balance = float(os.getenv("PAPER_BALANCE", 100.0))
         positions_out = []
         for mid, pos in self.trader.positions.items():
@@ -330,6 +341,7 @@ class Bot:
                 "shares":        pos.shares,
                 "opened_at":     pos.opened_at,
                 "end_date":      pos.end_date,
+                "category":      pos.category,
             })
         closed_out = [
             {
@@ -343,6 +355,7 @@ class Bot:
                 "reason":      ct.reason,
                 "opened_at":   ct.opened_at,
                 "closed_at":   ct.closed_at,
+                "category":    ct.category,
             }
             for ct in self.trader.closed_trades
         ]
@@ -360,16 +373,17 @@ class Bot:
         n_conflict = sum(1 for s in signals if s.confidence == Confidence.CONFLICT)
         n_high     = sum(1 for s in signals if s.confidence == Confidence.HIGH)
         return {
-            "status":         "running",
-            "cycle":          self._cycle,
-            "last_cycle_at":  ts,
-            "market_count":   n_markets,
-            "signal_count":   len(signals),
-            "conflict_count": n_conflict,
-            "high_count":     n_high,
-            "open_positions": len(self.trader.positions),
-            "session_pnl":    self.trader.session_pnl,
-            "halted":         self.trader.halted,
+            "status":                "running",
+            "cycle":                 self._cycle,
+            "last_cycle_at":         ts,
+            "market_count":          n_markets,
+            "signal_count":          len(signals),
+            "conflict_count":        n_conflict,
+            "high_count":            n_high,
+            "open_positions":        len(self.trader.positions),
+            "session_pnl":           self.trader.session_pnl,
+            "halted":                self.trader.halted,
+            "averaging_down_enabled": self._averaging_down_enabled,
         }
 
     # ------------------------------------------------------------------
@@ -401,21 +415,30 @@ class Bot:
         # 5. Persist signal history
         await _append_signal_history(self._cycle, ts, signals, len(markets))
 
-        # 6. Trade — HIGH confidence only, max 3 per cycle, skip markets already held
+        # 6. Trade — HIGH confidence only, no per-cycle cap, re-entry and averaging-down guards
         #    Uses self.trader (PaperTrader or LiveTrader depending on LIVE_TRADE flag)
         placed = 0
         trading_active = (self._paper_mode or self._live_mode) and not self.trader.halted
         if trading_active:
             for sig in signals:
-                if placed >= 3:
-                    break
                 if self.trader.halted:
                     break
                 if sig.confidence != Confidence.HIGH:
                     continue
                 if sig.market_id in self.trader.positions:
-                    logger.debug(f"[Bot] Skipping {sig.market_id} — position already open")
-                    continue
+                    # Position already open: allow only if averaging down is enabled
+                    if not self._averaging_down_enabled:
+                        logger.debug(f"[Bot] Skipping {sig.market_id} — position already open")
+                        continue
+                    # Fall through — execute() validates averaging-down conditions
+                else:
+                    # No open position: check price-movement re-entry guard
+                    if not self.trader.can_reenter(sig.market_id, sig.market_price):
+                        logger.debug(
+                            f"[Bot] Skipping {sig.market_id} — "
+                            "price not moved >0.03 from last entry"
+                        )
+                        continue
                 if await self.trader.execute(sig):
                     placed += 1
                     await send_trade_alert(
@@ -486,6 +509,31 @@ class Bot:
         self._store.set("health",    health_snap)
 
     # ------------------------------------------------------------------
+    # Lightweight position check (runs every POSITION_CHECK_INTERVAL_MINUTES)
+    # ------------------------------------------------------------------
+
+    async def _run_position_check(self) -> None:
+        """
+        Fast inter-cycle check: close resolved/stopped positions and refresh
+        the portfolio snapshot. No market scan or signal evaluation.
+        """
+        if not (self._paper_mode or self._live_mode):
+            return
+        if not self.trader.positions:
+            return
+        try:
+            closed = await self._close_resolved_positions()
+            if closed:
+                logger.info(f"[Bot] Position check: {closed} position(s) auto-closed")
+        except Exception as exc:
+            logger.warning(f"[Bot] Position check failed: {exc}")
+            return
+        # Refresh portfolio snapshot with cached signal prices
+        port_snap = self._snapshot_portfolio()
+        self._internal_state["portfolio"] = port_snap
+        self._store.set("portfolio", port_snap)
+
+    # ------------------------------------------------------------------
     # Scheduler
     # ------------------------------------------------------------------
 
@@ -512,25 +560,38 @@ class Bot:
         except Exception as exc:
             logger.warning(f"[Bot] Internal server failed to start: {exc} — continuing without it")
 
-        while not self._stop_event.is_set():
-            cycle_start_mono = asyncio.get_running_loop().time()
-            try:
-                await self._run_cycle()
-            except asyncio.CancelledError:
-                break
-            except Exception:
-                logger.exception(f"[Bot] Cycle {self._cycle} failed")
+        loop             = asyncio.get_running_loop()
+        full_interval    = self._cycle_interval * 60
+        pos_interval     = self._position_check_interval * 60
+        # Trigger full cycle immediately on startup
+        last_full_scan   = loop.time() - full_interval
+        last_pos_check   = loop.time()
 
-            # Wait for remainder of interval so cycles fire every _cycle_interval minutes
-            elapsed = asyncio.get_running_loop().time() - cycle_start_mono
-            remaining = max(0.0, self._cycle_interval * 60 - elapsed)
+        while not self._stop_event.is_set():
+            now = loop.time()
+            if now - last_full_scan >= full_interval:
+                try:
+                    await self._run_cycle()
+                except asyncio.CancelledError:
+                    break
+                except Exception:
+                    logger.exception(f"[Bot] Cycle {self._cycle} failed")
+                last_full_scan = loop.time()
+                last_pos_check = last_full_scan  # full cycle includes position check
+            elif now - last_pos_check >= pos_interval:
+                try:
+                    await self._run_position_check()
+                except asyncio.CancelledError:
+                    break
+                except Exception:
+                    logger.exception("[Bot] Position check failed")
+                last_pos_check = loop.time()
+
+            # Sleep in 30s ticks so stop signal is always noticed quickly
             try:
-                await asyncio.wait_for(
-                    self._stop_event.wait(),
-                    timeout=remaining,
-                )
+                await asyncio.wait_for(self._stop_event.wait(), timeout=30.0)
             except asyncio.TimeoutError:
-                pass  # interval elapsed normally — run next cycle
+                pass  # normal — check timing conditions again
 
         await self._server.stop()
         await self.scanner.close()
