@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: live ticker bar, portfolio P&L columns, ENDS column, Trades Taken split, mobile responsive layout, terminal UI. Notifications: Telegram (CONFLICT + HIGH alerts, trade alerts, cycle summary). Railway private networking: bot exposes internal HTTP server on port 8001; API proxies from it via `BOT_INTERNAL_URL`. SQLite state store at `/data/bot.db` (fallback `logs/bot.db`). See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: three panels (Live Trades / Signals / Deprecated Trades + portfolio stats), mobile responsive. Stop-loss on YES/NO positions configurable via `STOP_LOSS_THRESHOLD`. Telegram alerts for CONFLICT/HIGH/stop-loss/trade/cycle. Railway private networking via `BOT_INTERNAL_URL`. SQLite state store at `/data/bot.db`. See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 
@@ -70,7 +70,9 @@ Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Do
 - `TickerBar.jsx` — sticky bar below header; 30s auto-refresh via separate `useEffect`; each asset links to TradingView.
 - `Portfolio.jsx` — stat cards include SVG sparklines (deterministic visual, seeded from market_id; not real data); positions table has Current Price + P&L columns.
 - `StatusBar.jsx` — `status-dot-running` CSS class triggers green glow pulse animation.
-- `SignalsTable.jsx` — accepts `signals` and `positions` props. Splits into "Signals this cycle" (no open position) and "Trades taken" (has open position) subsections. Trades taken shows Entry, Current, P&L columns. "Ends" column (formatted "Mar 21") on all rows.
+- `LiveTrades.jsx` — Panel 1 (top, green accent). Shows open positions from `portfolio.positions`. Columns: Question/Side/Entry/Current/P&L/Edge/End Date/Opened/Status. Edge cross-referenced from current signals. Status badge: ▲ WIN / ▼ LOSS / ● OPEN. Hidden when no positions.
+- `SignalsTable.jsx` — Panel 2. Accepts `positions` prop; filters out market_ids with open positions so only pending signals show. "Ends" column (formatted "Mar 21").
+- `DeprecatedTrades.jsx` — Panel 3 (bottom, collapsible, collapsed by default). Shows `portfolio.closed_positions`. Reason badges: RESOLVED / STOP LOSS / EXPIRED. Hidden when empty.
 - `App.css` — trading terminal palette (`#0a0e1a` base); CONFLICT badge `conflict-pulse` animation; vertical grid lines on table cells; HIGH/MEDIUM badge glow via `box-shadow`; mobile breakpoints at 768px and 480px (ticker bar wraps, stat cards 2-column grid, tables scroll horizontally).
 
 ### Data flow between modules

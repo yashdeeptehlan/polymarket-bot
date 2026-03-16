@@ -269,6 +269,29 @@ def _load_session() -> dict:
     return {"session_pnl": 0.0}
 
 
+def _load_closed_trades() -> list[dict]:
+    """Read all event=close records from paper_trades.jsonl."""
+    if not _TRADE_LOG.exists():
+        return []
+    closed = []
+    try:
+        with _TRADE_LOG.open() as f:
+            for raw in f:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    rec = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if rec.get("event") == "close":
+                    rec.setdefault("reason", "RESOLVED")  # backward-compat
+                    closed.append(rec)
+    except OSError:
+        return []
+    return closed
+
+
 def _get_current_prices_from_cache() -> dict[str, dict]:
     """Get current yes/no prices from the in-memory cache, keyed by market_id."""
     signals = _cache.get("signals") or []
@@ -519,6 +542,7 @@ async def get_portfolio():
         "session_pnl":      session_pnl,
         "halted":           session_pnl <= -10.0,
         "positions":        positions_out,
+        "closed_positions": _load_closed_trades(),
     }
 
 

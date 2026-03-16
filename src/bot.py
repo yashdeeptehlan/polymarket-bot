@@ -37,7 +37,7 @@ from loguru import logger
 
 from .internal_server import InternalServer
 from .live_trade import LiveTrader
-from .notifier import send_cycle_summary, send_signal_alert, send_trade_alert
+from .notifier import send_cycle_summary, send_signal_alert, send_stop_loss_alert, send_trade_alert
 from .paper_trade import PaperTrader
 from .scanner import MarketScanner
 from .signals import Confidence, Signal, SignalEngine
@@ -119,9 +119,10 @@ async def _append_signal_history(
 
 class Bot:
     def __init__(self):
-        self._cycle_interval = int(os.getenv("CYCLE_INTERVAL_MINUTES", 30))
-        self._paper_mode     = os.getenv("PAPER_TRADE", "true").lower() == "true"
-        self._live_mode      = os.getenv("LIVE_TRADE", "false").lower() == "true"
+        self._cycle_interval      = int(os.getenv("CYCLE_INTERVAL_MINUTES", 30))
+        self._paper_mode          = os.getenv("PAPER_TRADE", "true").lower() == "true"
+        self._live_mode           = os.getenv("LIVE_TRADE", "false").lower() == "true"
+        self._stop_loss_threshold = float(os.getenv("STOP_LOSS_THRESHOLD", "0.10"))
         self.scanner         = MarketScanner()
         self.signal_engine   = SignalEngine()
         # Select trader: live (gated by LIVE_TRADE=true) or paper (default)
@@ -151,15 +152,26 @@ class Bot:
     async def _close_resolved_positions(self) -> int:
         """
         For each open paper position, fetch the current yes_price from the
-        Gamma API. Close if the held outcome has reached the resolution threshold:
-          - YES position: yes_price >= _CLOSE_YES_THRESH → close at yes_price
-          - NO  position: yes_price <= _CLOSE_NO_THRESH  → close at (1 - yes_price)
-        Returns the number of positions closed this cycle.
+        Gamma API and check two conditions:
+
+        1. Resolution threshold (reason="RESOLVED"):
+           - YES position: yes_price >= _CLOSE_YES_THRESH → close at yes_price
+           - NO  position: yes_price <= _CLOSE_NO_THRESH  → close at (1-yes_price)
+
+        2. Stop-loss (reason="STOP_LOSS"), only if not already resolved:
+           - YES: yes_price dropped >= _stop_loss_threshold below entry
+             i.e. yes_price < entry_price - threshold
+           - NO:  yes_price rose >= _stop_loss_threshold above its entry level
+             i.e. yes_price > (1 - entry_price) + threshold
+             (entry_price for NO is the no_price at entry; 1-entry_price is yes at entry)
+
+        Returns the total number of positions closed this cycle.
         """
         if not self.paper_trader.positions:
             return 0
 
         closed_count = 0
+        sl = self._stop_loss_threshold
         timeout = aiohttp.ClientTimeout(total=10)
 
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -181,28 +193,78 @@ class Bot:
                         continue
 
                     yes_price = float(raw_prices[0])
+                    resolved = False
 
+                    # ── 1. Resolution threshold ────────────────────────────
                     if position.signal_type == "YES" and yes_price >= _CLOSE_YES_THRESH:
                         outcome_price = yes_price
                         logger.info(
-                            f"[auto-close] YES position resolved "
+                            f"[auto-close] YES resolved "
                             f"(yes={yes_price:.3f} >= {_CLOSE_YES_THRESH}): "
                             f"{position.question[:60]}"
                         )
-                        pnl = await self.paper_trader.close_position(market_id, outcome_price)
+                        pnl = await self.paper_trader.close_position(
+                            market_id, outcome_price, reason="RESOLVED"
+                        )
                         if pnl is not None:
                             closed_count += 1
+                            resolved = True
 
                     elif position.signal_type == "NO" and yes_price <= _CLOSE_NO_THRESH:
                         outcome_price = round(1.0 - yes_price, 6)
                         logger.info(
-                            f"[auto-close] NO position resolved "
+                            f"[auto-close] NO resolved "
                             f"(yes={yes_price:.3f} <= {_CLOSE_NO_THRESH}, "
                             f"no={outcome_price:.3f}): {position.question[:60]}"
                         )
-                        pnl = await self.paper_trader.close_position(market_id, outcome_price)
+                        pnl = await self.paper_trader.close_position(
+                            market_id, outcome_price, reason="RESOLVED"
+                        )
                         if pnl is not None:
                             closed_count += 1
+                            resolved = True
+
+                    # ── 2. Stop-loss (only if not resolved above) ──────────
+                    if not resolved:
+                        if position.signal_type == "YES":
+                            # YES losing: yes_price dropped below entry by >= threshold
+                            if yes_price < position.entry_price - sl:
+                                pnl = await self.paper_trader.close_position(
+                                    market_id, yes_price, reason="STOP_LOSS"
+                                )
+                                if pnl is not None:
+                                    closed_count += 1
+                                    logger.warning(
+                                        f"[stop-loss] YES closed "
+                                        f"entry={position.entry_price:.3f} "
+                                        f"current={yes_price:.3f} "
+                                        f"loss={pnl:+.4f}: {position.question[:50]}"
+                                    )
+                                    await send_stop_loss_alert(
+                                        position.question, "YES",
+                                        position.entry_price, yes_price, pnl,
+                                    )
+                        elif position.signal_type == "NO":
+                            # NO losing: yes_price rose >= threshold above its level at entry
+                            # entry_price = no_price at entry; yes_price at entry = 1 - entry_price
+                            entry_yes = round(1.0 - position.entry_price, 6)
+                            if yes_price > entry_yes + sl:
+                                outcome_price = round(1.0 - yes_price, 6)
+                                pnl = await self.paper_trader.close_position(
+                                    market_id, outcome_price, reason="STOP_LOSS"
+                                )
+                                if pnl is not None:
+                                    closed_count += 1
+                                    logger.warning(
+                                        f"[stop-loss] NO closed "
+                                        f"entry_no={position.entry_price:.3f} "
+                                        f"current_no={outcome_price:.3f} "
+                                        f"loss={pnl:+.4f}: {position.question[:50]}"
+                                    )
+                                    await send_stop_loss_alert(
+                                        position.question, "NO",
+                                        position.entry_price, outcome_price, pnl,
+                                    )
 
                 except Exception as exc:
                     logger.warning(f"[auto-close] Failed to check {market_id}: {exc}")
@@ -263,6 +325,21 @@ class Bot:
                 "opened_at":     pos.opened_at,
                 "end_date":      pos.end_date,
             })
+        closed_out = [
+            {
+                "market_id":   ct.market_id,
+                "question":    ct.question,
+                "signal_type": ct.signal_type,
+                "entry_price": ct.entry_price,
+                "exit_price":  ct.exit_price,
+                "size_usdc":   ct.size_usdc,
+                "pnl":         ct.pnl,
+                "reason":      ct.reason,
+                "opened_at":   ct.opened_at,
+                "closed_at":   ct.closed_at,
+            }
+            for ct in self.trader.closed_trades
+        ]
         return {
             "balance":          round(self.trader.balance, 2),
             "starting_balance": starting_balance,
@@ -270,6 +347,7 @@ class Bot:
             "session_pnl":      self.trader.session_pnl,
             "halted":           self.trader.halted,
             "positions":        positions_out,
+            "closed_positions": closed_out,
         }
 
     def _snapshot_health(self, signals: list[Signal], ts: str, n_markets: int) -> dict:

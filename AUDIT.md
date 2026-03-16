@@ -147,6 +147,27 @@ New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack in
 
 84/84 tests passing.
 
+### Three dashboard panels + auto stop-loss (2026-03-16)
+
+**Stop-loss (`bot.py`, `paper_trade.py`):**
+- `STOP_LOSS_THRESHOLD=0.10` (configurable via env). Checked each cycle in `_close_resolved_positions()` after resolution threshold check (never double-closes).
+- YES: stop if `yes_price < entry_price - threshold`. Closes at current `yes_price`.
+- NO: stop if `yes_price > (1 - entry_price) + threshold` (i.e., yes_price rose ≥ threshold above its level at entry). Closes at current `no_price = 1 - yes_price`.
+- `close_position(reason=)` new param: `"RESOLVED"` | `"STOP_LOSS"` | `"EXPIRED"`. Default `"RESOLVED"` — backward-compatible.
+- `ClosedTrade` dataclass gains `reason: str = "RESOLVED"`. Written to `paper_trades.jsonl`.
+- `send_stop_loss_alert(question, side, entry, exit, pnl)` added to `notifier.py` → `🛑 STOP LOSS TRIGGERED` Telegram message.
+- `_snapshot_portfolio()` in bot.py now serializes `self.trader.closed_trades` as `closed_positions`.
+
+**Dashboard panels (`api.py`, frontend):**
+- `api.py` `_load_closed_trades()` reads `event=close` records from `paper_trades.jsonl`; `closed_positions` added to `/api/portfolio` response. Backward-compat: missing `reason` defaults to `"RESOLVED"`.
+- **Panel 1 — Live Trades** (`LiveTrades.jsx`): most prominent, top. Shows open positions with Question/Side/Entry/Current/P&L/Edge/End Date/Opened/Status columns. Status badge: ▲ WIN / ▼ LOSS / ● OPEN. Edge cross-referenced from current signals. Green accent border. Hidden when no positions.
+- **Panel 2 — Signals this cycle** (`SignalsTable.jsx`): simplified — filters out market_ids with open positions; only shows pending signals.
+- **Panel 3 — Deprecated Trades** (`DeprecatedTrades.jsx`): collapsible (collapsed by default). Shows closed positions sorted newest-first. Columns: Question/Side/Entry/Exit/Final P&L/Reason/Closed. Reason badges: RESOLVED (green) / STOP LOSS (red) / EXPIRED (yellow). Hidden when no closed trades.
+- `App.jsx`: Panel 1 → Signals → Portfolio stats → Panel 3.
+- `App.css`: panel chrome, status badges, reason badges, collapse button.
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
 All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.

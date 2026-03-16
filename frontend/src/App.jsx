@@ -3,6 +3,8 @@ import StatusBar from './components/StatusBar.jsx'
 import SignalsTable from './components/SignalsTable.jsx'
 import Portfolio from './components/Portfolio.jsx'
 import TickerBar from './components/TickerBar.jsx'
+import LiveTrades from './components/LiveTrades.jsx'
+import DeprecatedTrades from './components/DeprecatedTrades.jsx'
 
 // In dev the Vite proxy rewrites /api/* → http://localhost:8000/*.
 // In production VITE_API_URL is set to the Railway server base URL so
@@ -116,10 +118,21 @@ export default function App() {
       <StatusBar health={health} />
 
       <main>
+        {/* Panel 1 — Live Trades (only when positions exist) */}
+        {portfolio?.positions?.length > 0 && (
+          <section>
+            <LiveTrades
+              positions={portfolio.positions}
+              signals={signals?.signals ?? []}
+            />
+          </section>
+        )}
+
+        {/* Panel 2 — Signals this cycle */}
         <section>
           <div className="section-header">
             <h2>
-              Signals
+              Signals this cycle
               {signals?.cycle ? ` — Cycle ${signals.cycle}` : ''}
             </h2>
             {signals?.timestamp && (
@@ -135,12 +148,20 @@ export default function App() {
           />
         </section>
 
+        {/* Portfolio stat cards */}
         <section>
           <div className="section-header">
             <h2>Portfolio</h2>
           </div>
           <Portfolio portfolio={portfolio} />
         </section>
+
+        {/* Panel 3 — Deprecated Trades (collapsible) */}
+        {portfolio?.closed_positions?.length > 0 && (
+          <section>
+            <DeprecatedTrades closed={portfolio.closed_positions} />
+          </section>
+        )}
       </main>
     </div>
   )

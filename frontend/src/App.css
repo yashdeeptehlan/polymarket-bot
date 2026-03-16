@@ -365,20 +365,100 @@ tbody tr.conf-LOW      { border-left-color: #30363d; }
   background: #0d1117;
 }
 
-/* ── Signals sub-sections ───────────────────────────────────────────────── */
+/* ── Signals sub-sections (legacy, kept for fallback) ──────────────────── */
 .signals-sections { display: flex; flex-direction: column; gap: 0.75rem; }
+.ends-cell { color: #8b949e; font-size: 10px; white-space: nowrap; }
 
-.subsection-label {
+/* ── Panel chrome ────────────────────────────────────────────────────────── */
+.panel {
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid #21262d;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.85rem;
+  background: #0d1117;
+  border-bottom: 1px solid #21262d;
+}
+
+.panel-title {
   font-size: 9px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.1em;
-  color: #484f58;
-  margin-bottom: 0.35rem;
+  color: #8b949e;
+  flex: 1;
 }
-.trades-label { color: #3fb950; }
 
-.ends-cell { color: #8b949e; font-size: 10px; white-space: nowrap; }
+.panel-badge {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0.1rem 0.4rem;
+  border-radius: 3px;
+  letter-spacing: 0.05em;
+}
+
+.badge-live  { background: #0d2d1a; color: #3fb950; }
+.badge-closed { background: #1c1c24; color: #484f58; border: 1px solid #30363d; }
+
+/* Panel 1 — Live Trades: accent border */
+.panel-live  { border-color: #238636; }
+.panel-live .panel-header { border-bottom-color: #238636; }
+
+/* Panel 3 — Deprecated Trades: collapsible */
+.panel-deprecated { background: #0a0e1a; }
+
+.panel-collapse-header {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.5rem 0.85rem;
+  background: #0d1117;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  font-size: inherit;
+  transition: background 0.12s;
+}
+.panel-collapse-header:hover { background: #161b22; }
+
+.panel-pnl { font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, monospace; }
+.collapse-arrow { font-size: 9px; color: #484f58; margin-left: auto; }
+
+/* Status badges in Live Trades */
+.status-badge {
+  display: inline-block;
+  padding: 0.1rem 0.4rem;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.status-win  { background: #0d2d1a; color: #3fb950; }
+.status-loss { background: #3d0c0c; color: #fca5a5; }
+.status-open { background: #1c1c24; color: #8b949e; }
+
+.live-trade-row { border-left: 3px solid #238636 !important; }
+
+/* Reason badges in Deprecated Trades */
+.reason-badge {
+  display: inline-block;
+  padding: 0.1rem 0.4rem;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.reason-resolved { background: #0d2d1a; color: #3fb950; }
+.reason-stoploss { background: #3d0c0c; color: #fca5a5; }
+.reason-expired  { background: #2d1f02; color: #d29922; }
 
 /* ── Mobile responsive ──────────────────────────────────────────────────── */
 @media (max-width: 768px) {

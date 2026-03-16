@@ -144,6 +144,19 @@ async def send_trade_alert(signal: Signal, side: str, price: float, size: float)
     await _send(text)
 
 
+async def send_stop_loss_alert(
+    question: str, side: str, entry: float, exit_price: float, pnl: float
+) -> None:
+    """Send a Telegram alert when a stop-loss closes a position."""
+    text = (
+        f"🛑 <b>STOP LOSS TRIGGERED</b>\n"
+        f"{question}\n"
+        f"Entry: <code>{entry:.3f}</code> → Exit: <code>{exit_price:.3f}</code>\n"
+        f"Loss: <b>${pnl:+.4f}</b> | Side: {side}"
+    )
+    await _send(text)
+
+
 async def send_cycle_summary(
     cycle: int,
     market_count: int,

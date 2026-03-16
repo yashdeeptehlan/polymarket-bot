@@ -57,6 +57,7 @@ class ClosedTrade:
     pnl: float
     opened_at: str
     closed_at: str
+    reason: str = "RESOLVED"  # "RESOLVED" | "STOP_LOSS" | "EXPIRED"
 
 
 # ---------------------------------------------------------------------------
@@ -247,10 +248,14 @@ class PaperTrader:
     # Close
     # ------------------------------------------------------------------
 
-    async def close_position(self, market_id: str, outcome_price: float) -> float | None:
+    async def close_position(
+        self, market_id: str, outcome_price: float, reason: str = "RESOLVED"
+    ) -> float | None:
         """
         Settle a position at outcome_price (0.0 = lost, 1.0 = won, or anywhere between).
         Returns realized P&L, or None if the market_id isn't open.
+
+        reason: "RESOLVED" (resolution threshold hit) | "STOP_LOSS" | "EXPIRED"
 
         P&L formula:
             profit = (outcome_price - entry_price) * size / entry_price
@@ -282,6 +287,7 @@ class PaperTrader:
             pnl=pnl,
             opened_at=position.opened_at,
             closed_at=now,
+            reason=reason,
         )
         self.closed_trades.append(closed)
 
