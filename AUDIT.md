@@ -57,11 +57,11 @@ None. All YELLOW items addressed.
 
 | # | Issue |
 |---|-------|
-| G1 | aiohttp session-per-call in `pricer.py` (minor latency) |
-| G2 | `scan()` pagination has no hard upper bound |
+| ~~G1~~ | ~~aiohttp session-per-call in `pricer.py` (minor latency)~~ — **fixed 2026-03-16**: `fetch_spot_prices` and `get_ticker_prices` now share one `aiohttp.ClientSession` per call |
+| ~~G2~~ | ~~`scan()` pagination has no hard upper bound~~ — **fixed 2026-03-16**: `SCAN_MAX_PAGES` env var (default 50) caps pagination; logs warning when hit |
 | G3 | ~~No health check / liveness endpoint~~ — GET /health added in dashboard API |
 | G4 | No CONFLICT signal notifications (Slack, email, etc.) |
-| G5 | `_classify()` `active=False, closed=False` edge case (minor display) |
+| ~~G5~~ | ~~`_classify()` `active=False, closed=False` edge case~~ — **fixed 2026-03-16**: WIN/LOSS now take priority over CLOSED so inactive markets with definitive prices show correct outcome |
 | G6 | No live trading implementation (entire real-money path is a stub) |
 
 ---
@@ -96,9 +96,16 @@ All 74 tests still pass.
 
 All 74 tests still pass.
 
+### GREEN fixes (2026-03-16)
+
+- **Tests for sizing (Y1 follow-up):** 10 new pytest tests in `TestConfidenceSizing` covering flat mode, confidence mode per-tier, CONFLICT=0, uppercase env, `PaperTrader._can_trade` rejection of zero-size signal. Total: 84 tests.
+- **G1 — pricer session reuse:** `get_crypto_prices` and `_get_yahoo_price` now accept optional `session` param. `fetch_spot_prices` and `get_ticker_prices` create one shared `aiohttp.ClientSession` and pass it to all sub-calls, eliminating per-request session overhead.
+- **G2 — scan pagination cap:** `SCAN_MAX_PAGES` env var (default 50, ~5000 markets) added to `MarketScanner`. `_paginate` breaks with a warning when the cap is reached. Prevents unbounded fetching if the API changes behavior.
+- **G5 — backcheck _classify edge case:** WIN/LOSS now checked before CLOSED. Markets with `active=False, closed=False` but `yes_price` at an extreme now correctly show WIN or LOSS instead of CLOSED.
+
 ### Health: 🟢 GREEN (paper trading)
 
-All RED and YELLOW items addressed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, and visual confidence indicators. API now self-sufficient on Railway (no shared filesystem needed). Not for real money (no live trading implementation); safe for extended paper trading and dashboard use.
+All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, and visual confidence indicators. API now self-sufficient on Railway (no shared filesystem needed). Not for real money (no live trading implementation); safe for extended paper trading and dashboard use.
 
 ---
 

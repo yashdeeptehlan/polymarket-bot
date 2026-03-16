@@ -140,25 +140,28 @@ async def fetch_all_markets(market_ids: list[str]) -> dict[str, dict]:
 def _classify(signal_type: str, yes_price: Optional[float], market_closed: bool) -> str:
     """
     Returns a resolution label or empty string if still open.
-      "WIN"  — our outcome resolved in our favour
-      "LOSS" — our outcome resolved against us
-      "CLOSED" — market closed on Polymarket (price not at extreme)
-      ""     — still actively trading
+      "WIN"    — our outcome resolved in our favour
+      "LOSS"   — our outcome resolved against us
+      "CLOSED" — market closed/inactive but price not at an extreme
+      ""       — still actively trading
+
+    WIN/LOSS take priority over CLOSED so that inactive markets with a
+    definitive price (e.g. active=False, closed=False, yes_price=0.99)
+    show the correct outcome rather than a generic "CLOSED".
     """
+    if yes_price is not None:
+        if signal_type == "YES":
+            if yes_price >= _RESOLVED_YES_THRESH:
+                return "WIN"
+            if yes_price <= _RESOLVED_NO_THRESH:
+                return "LOSS"
+        else:  # NO
+            if yes_price <= _RESOLVED_NO_THRESH:
+                return "WIN"
+            if yes_price >= _RESOLVED_YES_THRESH:
+                return "LOSS"
     if market_closed:
         return "CLOSED"
-    if yes_price is None:
-        return ""
-    if signal_type == "YES":
-        if yes_price >= _RESOLVED_YES_THRESH:
-            return "WIN"
-        if yes_price <= _RESOLVED_NO_THRESH:
-            return "LOSS"
-    else:  # NO
-        if yes_price <= _RESOLVED_NO_THRESH:
-            return "WIN"
-        if yes_price >= _RESOLVED_YES_THRESH:
-            return "LOSS"
     return ""
 
 

@@ -15,7 +15,7 @@ Entry point: MarketScanner.scan() -> list[dict]
 import asyncio
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import aiohttp
 from loguru import logger
@@ -36,6 +36,7 @@ class MarketScanner:
         self.scan_interval = int(os.getenv("SCAN_INTERVAL_SECONDS", 60))
         self.min_liquidity = float(os.getenv("MIN_LIQUIDITY", 500))
         self.min_days_out  = int(os.getenv("SCANNER_MIN_DAYS_OUT", 5))
+        self.max_pages     = int(os.getenv("SCAN_MAX_PAGES", 50))
         self._session: aiohttp.ClientSession | None = None
 
     # ------------------------------------------------------------------
@@ -83,6 +84,23 @@ class MarketScanner:
     ) -> list[dict]:
         """Fetch one page with up to 3 retries on network errors."""
         return await self._fetch_page(session, offset)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(min=1, max=10),
+        retry=retry_if_exception_type(aiohttp.ClientError),
+    )
+    async def _fetch_page_stale_retrying(
+        self,
+        session: aiohttp.ClientSession,
+        offset: int,
+        end_date_min: str,
+        end_date_max: str,
+    ) -> list[dict]:
+        """Fetch one page of stale markets with date filter; up to 3 retries."""
+        return await self._fetch_page_stale(
+            session, offset, end_date_min, end_date_max
+        )
 
     # ------------------------------------------------------------------
     # Parsing
@@ -158,14 +176,23 @@ class MarketScanner:
     ) -> list[dict]:
         """
         Generic paginator: fetch all pages with per-page retry, apply
-        parse_fn, return results. On 3 consecutive page failures, stops.
+        parse_fn, return results. Stops on 3 consecutive failures or when
+        SCAN_MAX_PAGES (default 50) pages have been fetched.
         """
         session = await self._session_get()
         results: list[dict] = []
         offset = 0
         consecutive_failures = 0
+        pages_fetched = 0
 
         while True:
+            if pages_fetched >= self.max_pages:
+                logger.warning(
+                    f"[{label}] Reached SCAN_MAX_PAGES={self.max_pages} — "
+                    "stopping pagination. Increase SCAN_MAX_PAGES if needed."
+                )
+                break
+
             try:
                 page = await self._fetch_page_retrying(session, offset)
                 consecutive_failures = 0
@@ -181,6 +208,8 @@ class MarketScanner:
                     break
                 offset += _PAGE_SIZE
                 continue
+
+            pages_fetched += 1
 
             if not page:
                 break
@@ -228,14 +257,39 @@ class MarketScanner:
         )
         return results
 
+    async def _fetch_page_stale(
+        self,
+        session: aiohttp.ClientSession,
+        offset: int,
+        end_date_min: str,
+        end_date_max: str,
+    ) -> list[dict]:
+        """Fetch one page of active markets with end_date in [end_date_min, end_date_max]."""
+        params = {
+            "active": "true",
+            "closed": "false",
+            "limit": _PAGE_SIZE,
+            "offset": offset,
+            "order": "volume",
+            "ascending": "false",
+            "end_date_min": end_date_min,
+            "end_date_max": end_date_max,
+        }
+        async with session.get(f"{GAMMA_API_BASE}/markets", params=params) as resp:
+            resp.raise_for_status()
+            return await resp.json()
+
     async def scan_stale(self, days_back: int = 7) -> list[dict]:
         """
         Fetch active markets whose end_date is between `days_back` days ago
         and now — markets that should have resolved but are still trading.
+        Uses Gamma API end_date_min/end_date_max so we don't fetch the full catalogue.
         Returns the same normalized dict format as scan().
         """
         now = datetime.now(timezone.utc)
-        window_start = now.timestamp() - days_back * 86_400
+        window_start = now - timedelta(days=days_back)
+        end_date_min = window_start.strftime("%Y-%m-%dT%H:%M:%SZ")
+        end_date_max = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
         def _parse_stale(raw: dict) -> dict | None:
             try:
@@ -247,15 +301,6 @@ class MarketScanner:
 
                 end_date = raw.get("endDate", "")
                 if not end_date:
-                    return None
-                try:
-                    end_dt = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
-                except ValueError:
-                    return None
-
-                end_ts = end_dt.timestamp()
-                # Keep only markets in [now - days_back, now]
-                if end_ts > now.timestamp() or end_ts < window_start:
                     return None
 
                 yes_price, no_price = self._parse_outcome_prices(
@@ -274,8 +319,42 @@ class MarketScanner:
                 logger.warning(f"Skipping malformed market {raw.get('id')}: {exc}")
                 return None
 
-        logger.debug(f"Starting stale market scan (last {days_back} days)...")
-        results = await self._paginate(_parse_stale, "scan_stale")
+        logger.debug(
+            f"Starting stale market scan (last {days_back} days, "
+            f"end_date_min={end_date_min}, end_date_max={end_date_max})..."
+        )
+        session = await self._session_get()
+        results: list[dict] = []
+        offset = 0
+        consecutive_failures = 0
+
+        while True:
+            try:
+                page = await self._fetch_page_stale_retrying(
+                    session, offset, end_date_min, end_date_max
+                )
+                consecutive_failures = 0
+            except RetryError as exc:
+                consecutive_failures += 1
+                logger.error(
+                    f"[scan_stale] offset={offset} failed after 3 attempts: "
+                    f"{exc.last_attempt.exception()}. Stopping."
+                )
+                if consecutive_failures >= 3:
+                    break
+                offset += _PAGE_SIZE
+                continue
+
+            if not page:
+                break
+            for raw in page:
+                market = _parse_stale(raw)
+                if market:
+                    results.append(market)
+            if len(page) < _PAGE_SIZE:
+                break
+            offset += _PAGE_SIZE
+
         results = self._dedup(results, "scan_stale")
         logger.info(
             f"Stale scan complete: {len(results)} markets expired in last "

@@ -58,18 +58,23 @@ _YAHOO_SYMBOLS: dict[str, str] = {
 # Low-level fetchers
 # ---------------------------------------------------------------------------
 
-async def get_crypto_prices(coin_ids: list[str]) -> dict[str, float]:
+async def get_crypto_prices(
+    coin_ids: list[str],
+    session: aiohttp.ClientSession | None = None,
+) -> dict[str, float]:
     """
     Batch-fetch USD prices for multiple CoinGecko coin ids in a single request.
     Returns a dict of coin_id → price. Missing ids are omitted (not raised).
     On 429 (rate limit), logs clearly and returns {} so callers don't silently lose validation.
+    Pass an existing session to avoid creating a new one per call.
     """
     if not coin_ids:
         return {}
     params = {"ids": ",".join(coin_ids), "vs_currencies": "usd"}
-    try:
-        async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
-            async with session.get(_COINGECKO_URL, params=params) as resp:
+
+    async def _do(sess: aiohttp.ClientSession) -> dict[str, float]:
+        try:
+            async with sess.get(_COINGECKO_URL, params=params) as resp:
                 if resp.status == 429:
                     logger.warning(
                         "[pricer] CoinGecko rate limit (429) — crypto prices skipped this cycle. "
@@ -78,18 +83,22 @@ async def get_crypto_prices(coin_ids: list[str]) -> dict[str, float]:
                     return {}
                 resp.raise_for_status()
                 data = await resp.json()
-    except aiohttp.ClientError as exc:
-        logger.warning(f"[pricer] CoinGecko request failed: {exc}")
-        return {}
+        except aiohttp.ClientError as exc:
+            logger.warning(f"[pricer] CoinGecko request failed: {exc}")
+            return {}
+        result = {}
+        for cid in coin_ids:
+            if cid in data:
+                result[cid] = float(data[cid]["usd"])
+                logger.debug(f"[pricer] {cid} = ${result[cid]:,.4f}")
+            else:
+                logger.warning(f"[pricer] CoinGecko returned no data for {cid!r}")
+        return result
 
-    result = {}
-    for cid in coin_ids:
-        if cid in data:
-            result[cid] = float(data[cid]["usd"])
-            logger.debug(f"[pricer] {cid} = ${result[cid]:,.4f}")
-        else:
-            logger.warning(f"[pricer] CoinGecko returned no data for {cid!r}")
-    return result
+    if session is not None:
+        return await _do(session)
+    async with aiohttp.ClientSession(timeout=_TIMEOUT) as sess:
+        return await _do(sess)
 
 
 async def get_crypto_price(coin_id: str) -> float:
@@ -105,36 +114,47 @@ def _yahoo_disabled() -> bool:
     return os.getenv("DISABLE_YAHOO_COMMODITIES", "").lower() in ("1", "true", "yes")
 
 
-async def _get_yahoo_price(symbol: str, label: str) -> Optional[float]:
+async def _get_yahoo_price(
+    symbol: str,
+    label: str,
+    session: aiohttp.ClientSession | None = None,
+) -> Optional[float]:
     """
     Fetch the latest market price for a Yahoo Finance ticker symbol.
     Uses the public chart API (no key required). Can break outside market hours.
     Returns None on any failure rather than raising.
     Set DISABLE_YAHOO_COMMODITIES=true to skip gold/silver and avoid failures.
+    Pass an existing session to avoid creating a new one per call.
     """
     if _yahoo_disabled():
         logger.debug(f"[pricer] {label} ({symbol}) skipped (DISABLE_YAHOO_COMMODITIES)")
         return None
     url = _YAHOO_CHART.format(symbol)
-    try:
-        async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
-            async with session.get(url, headers=_YAHOO_HEADERS) as resp:
+
+    async def _do(sess: aiohttp.ClientSession) -> Optional[float]:
+        try:
+            async with sess.get(url, headers=_YAHOO_HEADERS) as resp:
                 resp.raise_for_status()
                 data = await resp.json()
-        price = float(
-            data["chart"]["result"][0]["meta"]["regularMarketPrice"]
-        )
-        if price > 0:
-            logger.debug(f"[pricer] {label} ({symbol}) = ${price:,.4f}")
-            return price
-        logger.warning(f"[pricer] Yahoo {symbol} returned price={price}")
-        return None
-    except Exception as exc:
-        logger.warning(
-            f"[pricer] {label} ({symbol}) unavailable: {exc}. "
-            "Yahoo chart API is undocumented; set DISABLE_YAHOO_COMMODITIES=true to skip."
-        )
-        return None
+            price = float(
+                data["chart"]["result"][0]["meta"]["regularMarketPrice"]
+            )
+            if price > 0:
+                logger.debug(f"[pricer] {label} ({symbol}) = ${price:,.4f}")
+                return price
+            logger.warning(f"[pricer] Yahoo {symbol} returned price={price}")
+            return None
+        except Exception as exc:
+            logger.warning(
+                f"[pricer] {label} ({symbol}) unavailable: {exc}. "
+                "Yahoo chart API is undocumented; set DISABLE_YAHOO_COMMODITIES=true to skip."
+            )
+            return None
+
+    if session is not None:
+        return await _do(session)
+    async with aiohttp.ClientSession(timeout=_TIMEOUT) as sess:
+        return await _do(sess)
 
 
 async def get_gold_price() -> Optional[float]:
@@ -174,7 +194,7 @@ async def fetch_spot_prices(assets: set[str]) -> dict[str, Optional[float]]:
     Returns dict[asset_name -> price | None].
 
     Combines crypto into a single CoinGecko batch call; fetches commodities
-    (gold, silver) concurrently via Yahoo Finance.
+    (gold, silver) concurrently via Yahoo Finance. All requests share one session.
 
     Example:
         prices = await fetch_spot_prices({"bitcoin", "ripple", "gold", "silver"})
@@ -185,31 +205,32 @@ async def fetch_spot_prices(assets: set[str]) -> dict[str, Optional[float]]:
     commodity_assets = [a for a in assets if a in _YAHOO_SYMBOLS]
     other_assets     = assets - set(crypto_assets) - set(commodity_assets)
 
-    # Batch-fetch all cryptos in one request
-    if crypto_assets:
-        coin_ids = [_COINGECKO_IDS[a] for a in crypto_assets]
-        try:
-            raw = await get_crypto_prices(coin_ids)
-            id_to_asset = {v: k for k, v in _COINGECKO_IDS.items()}
-            for cid, price in raw.items():
-                asset = id_to_asset.get(cid, cid)
-                result[asset] = price
-        except Exception as exc:
-            logger.warning(f"[pricer] batch crypto fetch failed: {exc}")
-            for a in crypto_assets:
-                result[a] = None
+    async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+        # Batch-fetch all cryptos in one request
+        if crypto_assets:
+            coin_ids = [_COINGECKO_IDS[a] for a in crypto_assets]
+            try:
+                raw = await get_crypto_prices(coin_ids, session=session)
+                id_to_asset = {v: k for k, v in _COINGECKO_IDS.items()}
+                for cid, price in raw.items():
+                    asset = id_to_asset.get(cid, cid)
+                    result[asset] = price
+            except Exception as exc:
+                logger.warning(f"[pricer] batch crypto fetch failed: {exc}")
+                for a in crypto_assets:
+                    result[a] = None
 
-    # Commodities via Yahoo Finance (concurrent)
-    if commodity_assets:
-        commodity_tasks = {
-            a: asyncio.create_task(
-                _get_yahoo_price(_YAHOO_SYMBOLS[a], a)
-            )
-            for a in commodity_assets
-        }
-        prices = await asyncio.gather(*commodity_tasks.values(), return_exceptions=True)
-        for asset, price in zip(commodity_tasks.keys(), prices):
-            result[asset] = price if not isinstance(price, Exception) else None
+        # Commodities via Yahoo Finance (concurrent, shared session)
+        if commodity_assets:
+            commodity_tasks = {
+                a: asyncio.create_task(
+                    _get_yahoo_price(_YAHOO_SYMBOLS[a], a, session=session)
+                )
+                for a in commodity_assets
+            }
+            prices = await asyncio.gather(*commodity_tasks.values(), return_exceptions=True)
+            for asset, price in zip(commodity_tasks.keys(), prices):
+                result[asset] = price if not isinstance(price, Exception) else None
 
     # crude_oil (always None — kept for interface compatibility)
     if "crude_oil" in other_assets:
@@ -241,15 +262,16 @@ async def get_ticker_prices() -> dict[str, dict]:
     all_assets = list(_TICKER_CRYPTOS.keys()) + ["gold", "silver"]
     result: dict[str, dict] = {a: {"price": None, "change_24h": None} for a in all_assets}
 
-    # Single CoinGecko request with 24h change included
-    coin_ids = list(_TICKER_CRYPTOS.values())
-    params = {
-        "ids": ",".join(coin_ids),
-        "vs_currencies": "usd",
-        "include_24hr_change": "true",
-    }
-    try:
-        async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+    # All requests share one session
+    async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+        # Single CoinGecko request with 24h change included
+        coin_ids = list(_TICKER_CRYPTOS.values())
+        params = {
+            "ids": ",".join(coin_ids),
+            "vs_currencies": "usd",
+            "include_24hr_change": "true",
+        }
+        try:
             async with session.get(_COINGECKO_URL, params=params) as resp:
                 if resp.status == 429:
                     logger.warning("[pricer] CoinGecko rate limit (429) — ticker prices unavailable")
@@ -264,30 +286,30 @@ async def get_ticker_prices() -> dict[str, dict]:
                             chg = info.get("usd_24h_change")
                             result[asset]["price"] = float(price) if price else None
                             result[asset]["change_24h"] = round(float(chg), 4) if chg is not None else None
-    except Exception as exc:
-        logger.warning(f"[pricer] Ticker crypto fetch failed: {exc}")
+        except Exception as exc:
+            logger.warning(f"[pricer] Ticker crypto fetch failed: {exc}")
 
-    # Yahoo Finance: get price + previousClose for 24h change
-    async def _yahoo_ticker(symbol: str, label: str) -> tuple:
-        if _yahoo_disabled():
-            return None, None
-        url = _YAHOO_CHART.format(symbol)
-        try:
-            async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+        # Yahoo Finance: get price + previousClose for 24h change (shared session)
+        async def _yahoo_ticker(symbol: str, label: str) -> tuple:
+            if _yahoo_disabled():
+                return None, None
+            url = _YAHOO_CHART.format(symbol)
+            try:
                 async with session.get(url, headers=_YAHOO_HEADERS) as resp:
                     resp.raise_for_status()
                     data = await resp.json()
-            meta = data["chart"]["result"][0]["meta"]
-            price = float(meta.get("regularMarketPrice", 0))
-            prev = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0)
-            change = round((price - prev) / prev * 100, 4) if prev else None
-            return (price if price > 0 else None), change
-        except Exception as exc:
-            logger.warning(f"[pricer] Ticker {label} ({symbol}) failed: {exc}")
-            return None, None
+                meta = data["chart"]["result"][0]["meta"]
+                price = float(meta.get("regularMarketPrice", 0))
+                prev = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0)
+                change = round((price - prev) / prev * 100, 4) if prev else None
+                return (price if price > 0 else None), change
+            except Exception as exc:
+                logger.warning(f"[pricer] Ticker {label} ({symbol}) failed: {exc}")
+                return None, None
 
-    gold_p, gold_c = await _yahoo_ticker("GC=F", "gold")
-    silver_p, silver_c = await _yahoo_ticker("SI=F", "silver")
+        gold_p, gold_c = await _yahoo_ticker("GC=F", "gold")
+        silver_p, silver_c = await _yahoo_ticker("SI=F", "silver")
+
     result["gold"]   = {"price": gold_p,   "change_24h": gold_c}
     result["silver"] = {"price": silver_p, "change_24h": silver_c}
 

@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED and YELLOW audit items are done. Health: GREEN for paper trading. Dashboard redesigned as trading terminal: live ticker bar (BTC/ETH/SOL/XRP/HYPE/Gold/Silver via `GET /prices`, 30s refresh, TradingView links), portfolio P&L columns (current_price + upnl from signal snapshot), confidence badge glows, CONFLICT pulse animation, sparklines in stat cards. API now self-sufficient on Railway — runs its own MarketScanner → SignalEngine scan cycle with 30-min in-memory cache (no shared filesystem needed). Optional next: G4 (CONFLICT notifications), G6 (live trading), tests for sizing. See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED and YELLOW audit items done; G1/G2/G5 fixed; 84 tests passing. Health: GREEN for paper trading. Dashboard redesigned as trading terminal: live ticker bar (BTC/ETH/SOL/XRP/HYPE/Gold/Silver via `GET /prices`, 30s refresh, TradingView links), portfolio P&L columns (current_price + upnl from signal snapshot), confidence badge glows, CONFLICT pulse animation, sparklines in stat cards. API now self-sufficient on Railway — runs its own MarketScanner → SignalEngine scan cycle with 30-min in-memory cache (no shared filesystem needed). Optional next: G4 (CONFLICT notifications), G6 (live trading). See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 
@@ -127,7 +127,7 @@ All tests mock network calls. Run with `pytest tests/ -v`.
 
 ## Known open issues
 
-See `AUDIT.md` for the full prioritized issue list. All YELLOW items addressed. Position sizing: set `SIGNAL_SIZING=confidence` and optionally `SIGNAL_SIZE_HIGH`/`SIGNAL_SIZE_MEDIUM`/`SIGNAL_SIZE_LOW` for tiered sizing.
+See `AUDIT.md` for the full prioritized issue list. All YELLOW and G1/G2/G5 items addressed. Position sizing: set `SIGNAL_SIZING=confidence` and optionally `SIGNAL_SIZE_HIGH`/`SIGNAL_SIZE_MEDIUM`/`SIGNAL_SIZE_LOW` for tiered sizing. Pagination: set `SCAN_MAX_PAGES` (default 50) to increase/decrease scan depth. Remaining open: G4 (notifications), G6 (live trading).
 
 ## Commit rules
 

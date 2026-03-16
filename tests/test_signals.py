@@ -428,3 +428,132 @@ class TestSortOrder:
         ]
         result = self._sort(signals)
         assert [s.market_id for s in result] == ["a", "b", "c"]
+
+
+# ===========================================================================
+# Y1  Confidence-weighted position sizing
+# ===========================================================================
+
+class TestConfidenceSizing:
+    """
+    SIGNAL_SIZING=confidence: each tier gets its own size.
+    CONFLICT always returns 0 so PaperTrader rejects the trade.
+    SIGNAL_SIZING=flat (default): all tiers use SIGNAL_SIZE.
+    """
+
+    @staticmethod
+    def _engine_with_env(**env_overrides) -> SignalEngine:
+        """Build a SignalEngine with the given env vars patched."""
+        with patch.dict(os.environ, env_overrides):
+            return SignalEngine()
+
+    # ------------------------------------------------------------------
+    # flat mode (default)
+    # ------------------------------------------------------------------
+
+    def test_flat_mode_all_tiers_use_signal_size(self):
+        engine = self._engine_with_env(SIGNAL_SIZING="flat", SIGNAL_SIZE="7.0")
+        for conf in Confidence:
+            assert engine._size_for_confidence(conf) == 7.0
+
+    def test_flat_mode_is_default_when_env_absent(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SIGNAL_SIZING", None)
+            os.environ.pop("SIGNAL_SIZE", None)
+            engine = SignalEngine()
+        # Default SIGNAL_SIZE is 5.0
+        assert engine._size_for_confidence(Confidence.HIGH) == 5.0
+        assert engine._size_for_confidence(Confidence.MEDIUM) == 5.0
+        assert engine._size_for_confidence(Confidence.LOW) == 5.0
+
+    # ------------------------------------------------------------------
+    # confidence mode
+    # ------------------------------------------------------------------
+
+    def test_confidence_mode_high_tier(self):
+        engine = self._engine_with_env(
+            SIGNAL_SIZING="confidence",
+            SIGNAL_SIZE_HIGH="10.0",
+            SIGNAL_SIZE_MEDIUM="6.0",
+            SIGNAL_SIZE_LOW="3.0",
+        )
+        assert engine._size_for_confidence(Confidence.HIGH) == 10.0
+
+    def test_confidence_mode_medium_tier(self):
+        engine = self._engine_with_env(
+            SIGNAL_SIZING="confidence",
+            SIGNAL_SIZE_HIGH="10.0",
+            SIGNAL_SIZE_MEDIUM="6.0",
+            SIGNAL_SIZE_LOW="3.0",
+        )
+        assert engine._size_for_confidence(Confidence.MEDIUM) == 6.0
+
+    def test_confidence_mode_low_tier(self):
+        engine = self._engine_with_env(
+            SIGNAL_SIZING="confidence",
+            SIGNAL_SIZE_HIGH="10.0",
+            SIGNAL_SIZE_MEDIUM="6.0",
+            SIGNAL_SIZE_LOW="3.0",
+        )
+        assert engine._size_for_confidence(Confidence.LOW) == 3.0
+
+    def test_confidence_mode_conflict_always_zero(self):
+        engine = self._engine_with_env(
+            SIGNAL_SIZING="confidence",
+            SIGNAL_SIZE_HIGH="10.0",
+        )
+        assert engine._size_for_confidence(Confidence.CONFLICT) == 0.0
+
+    def test_flat_mode_conflict_nonzero(self):
+        # In flat mode CONFLICT gets the same size as everything else
+        # (PaperTrader will reject it for other reasons, but sizing is not zero)
+        engine = self._engine_with_env(SIGNAL_SIZING="flat", SIGNAL_SIZE="5.0")
+        assert engine._size_for_confidence(Confidence.CONFLICT) == 5.0
+
+    def test_confidence_mode_defaults(self):
+        # No explicit size vars → defaults: HIGH=5, MEDIUM=3, LOW=2
+        engine = self._engine_with_env(SIGNAL_SIZING="confidence")
+        assert engine._size_for_confidence(Confidence.HIGH) == 5.0
+        assert engine._size_for_confidence(Confidence.MEDIUM) == 3.0
+        assert engine._size_for_confidence(Confidence.LOW) == 2.0
+
+    def test_confidence_mode_uppercase_env_value(self):
+        engine = self._engine_with_env(SIGNAL_SIZING="CONFIDENCE")
+        # _sizing is lowercased in __init__, so "confidence" mode active
+        assert engine._size_for_confidence(Confidence.CONFLICT) == 0.0
+        assert engine._size_for_confidence(Confidence.HIGH) == 5.0
+
+    # ------------------------------------------------------------------
+    # PaperTrader rejects zero-size trade
+    # ------------------------------------------------------------------
+
+    def test_paper_trader_rejects_zero_size_signal(self):
+        """
+        A CONFLICT signal has recommended_size=0 when SIGNAL_SIZING=confidence.
+        PaperTrader._can_trade() must reject it with a clear reason.
+        """
+        import asyncio
+        from src.paper_trade import PaperTrader
+        from src.signals import Signal, SignalType, Confidence
+
+        trader = PaperTrader.__new__(PaperTrader)
+        trader.positions = {}
+        trader.balance = 100.0
+        trader.session_pnl = 0.0
+        trader.closed_trades = []
+
+        signal = Signal(
+            market_id="conflict-mkt",
+            question="Will BTC exceed $200k?",
+            signal_type=SignalType.YES,
+            yes_price=0.7,
+            no_price=0.3,
+            market_price=0.7,
+            edge=0.2,
+            recommended_size=0.0,   # CONFLICT tier → zero size
+            reason="test",
+            confidence=Confidence.CONFLICT,
+        )
+        rejection = trader._can_trade(signal)
+        assert rejection is not None
+        assert "zero" in rejection.lower() or "conflict" in rejection.lower()
