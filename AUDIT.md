@@ -60,7 +60,7 @@ None. All YELLOW items addressed.
 | ~~G1~~ | ~~aiohttp session-per-call in `pricer.py` (minor latency)~~ — **fixed 2026-03-16**: `fetch_spot_prices` and `get_ticker_prices` now share one `aiohttp.ClientSession` per call |
 | ~~G2~~ | ~~`scan()` pagination has no hard upper bound~~ — **fixed 2026-03-16**: `SCAN_MAX_PAGES` env var (default 50) caps pagination; logs warning when hit |
 | G3 | ~~No health check / liveness endpoint~~ — GET /health added in dashboard API |
-| G4 | No CONFLICT signal notifications (Slack, email, etc.) |
+| ~~G4~~ | ~~No CONFLICT signal notifications~~ — **fixed 2026-03-16**: `src/notifier.py` posts to `SLACK_WEBHOOK_URL` (Slack incoming webhook) when CONFLICT signals are found each cycle; no-op if env var unset |
 | ~~G5~~ | ~~`_classify()` `active=False, closed=False` edge case~~ — **fixed 2026-03-16**: WIN/LOSS now take priority over CLOSED so inactive markets with definitive prices show correct outcome |
 | G6 | No live trading implementation (entire real-money path is a stub) |
 
@@ -95,6 +95,10 @@ All 74 tests still pass.
 **Fix:** `api.py` now runs its own MarketScanner → SignalEngine scan cycle and caches results in memory (TTL 30 minutes). On startup, a background scan fires via FastAPI lifespan. GET /signals returns `{"status": "scanning"}` if no cache exists yet, falls back to `signal_history.jsonl` if present (local dev), and triggers a background refresh when stale. GET /health now includes `cache_age_seconds` and `data_source: "cache" | "file" | "empty"`. Scanner and SignalEngine are lazy-imported to avoid startup hang.
 
 All 74 tests still pass.
+
+### G4 — CONFLICT notifications (2026-03-16)
+
+New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack incoming-webhook message when CONFLICT signals are found. Set `SLACK_WEBHOOK_URL` in `.env` to enable; no-op if unset. Called from `bot._run_cycle()` after the console print. No new dependencies (uses `aiohttp`). 84/84 tests pass.
 
 ### GREEN fixes (2026-03-16)
 

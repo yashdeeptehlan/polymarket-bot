@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED and YELLOW audit items done; G1/G2/G5 fixed; 84 tests passing. Health: GREEN for paper trading. Dashboard redesigned as trading terminal: live ticker bar (BTC/ETH/SOL/XRP/HYPE/Gold/Silver via `GET /prices`, 30s refresh, TradingView links), portfolio P&L columns (current_price + upnl from signal snapshot), confidence badge glows, CONFLICT pulse animation, sparklines in stat cards. API now self-sufficient on Railway — runs its own MarketScanner → SignalEngine scan cycle with 30-min in-memory cache (no shared filesystem needed). Optional next: G4 (CONFLICT notifications), G6 (live trading). See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED and YELLOW audit items done; G1/G2/G4/G5 fixed; 84 tests passing. Health: GREEN for paper trading. Dashboard redesigned as trading terminal: live ticker bar (BTC/ETH/SOL/XRP/HYPE/Gold/Silver via `GET /prices`, 30s refresh, TradingView links), portfolio P&L columns (current_price + upnl from signal snapshot), confidence badge glows, CONFLICT pulse animation, sparklines in stat cards. API now self-sufficient on Railway — runs its own MarketScanner → SignalEngine scan cycle with 30-min in-memory cache (no shared filesystem needed). G4: CONFLICT signals post to `SLACK_WEBHOOK_URL` each cycle. Optional next: G6 (live trading). See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 
@@ -77,6 +77,7 @@ Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Do
 - `scanner.py` → produces `list[dict]` with keys: `market_id`, `question`, `yes_price`, `no_price`, `volume`, `liquidity`, `end_date`
 - `signals.py` consumes that list, produces `list[Signal]` dataclasses
 - `paper_trade.py` consumes `Signal` objects, persists to `logs/paper_trades.jsonl` (JSONL, append-only, `event=open|close`)
+- `notifier.py` receives CONFLICT signals each cycle; posts to `SLACK_WEBHOOK_URL` if set; no-op otherwise
 - `bot.py` owns the scheduler loop and wires everything together
 
 ### Signal confidence pipeline
@@ -127,7 +128,7 @@ All tests mock network calls. Run with `pytest tests/ -v`.
 
 ## Known open issues
 
-See `AUDIT.md` for the full prioritized issue list. All YELLOW and G1/G2/G5 items addressed. Position sizing: set `SIGNAL_SIZING=confidence` and optionally `SIGNAL_SIZE_HIGH`/`SIGNAL_SIZE_MEDIUM`/`SIGNAL_SIZE_LOW` for tiered sizing. Pagination: set `SCAN_MAX_PAGES` (default 50) to increase/decrease scan depth. Remaining open: G4 (notifications), G6 (live trading).
+See `AUDIT.md` for the full prioritized issue list. All YELLOW and G1/G2/G4/G5 items addressed. Position sizing: set `SIGNAL_SIZING=confidence` and optionally `SIGNAL_SIZE_HIGH`/`SIGNAL_SIZE_MEDIUM`/`SIGNAL_SIZE_LOW` for tiered sizing. Pagination: set `SCAN_MAX_PAGES` (default 50) to increase/decrease scan depth. Notifications: set `SLACK_WEBHOOK_URL` for Slack alerts on CONFLICT signals. Remaining open: G6 (live trading).
 
 ## Commit rules
 

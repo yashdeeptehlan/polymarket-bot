@@ -35,11 +35,13 @@ import aiohttp
 from dotenv import load_dotenv
 from loguru import logger
 
+from .notifier import notify_conflicts
 from .paper_trade import PaperTrader
 from .scanner import MarketScanner
 from .signals import Confidence, Signal, SignalEngine
 
 _SIGNAL_HISTORY = Path("logs/signal_history.jsonl")
+_SIGNAL_HISTORY_MAX_LINES = 1000   # rotate when exceeding (keeps last N lines)
 _GAMMA_BASE     = "https://gamma-api.polymarket.com"
 _CLOSE_YES_THRESH = 0.95   # close YES positions when yes_price reaches this
 _CLOSE_NO_THRESH  = 0.05   # close NO positions when yes_price drops to this
@@ -62,11 +64,27 @@ def configure_logging() -> None:
 # Signal history log
 # ---------------------------------------------------------------------------
 
+def _rotate_signal_history_if_needed() -> None:
+    """If signal_history.jsonl exceeds max lines, keep only the last N lines."""
+    if not _SIGNAL_HISTORY.exists():
+        return
+    try:
+        lines = _SIGNAL_HISTORY.read_text().strip().splitlines()
+        if len(lines) <= _SIGNAL_HISTORY_MAX_LINES:
+            return
+        kept = lines[-_SIGNAL_HISTORY_MAX_LINES:]
+        _SIGNAL_HISTORY.write_text("\n".join(kept) + "\n")
+        logger.info(f"[Bot] Rotated signal_history.jsonl: kept last {_SIGNAL_HISTORY_MAX_LINES} of {len(lines)} lines")
+    except OSError as exc:
+        logger.warning(f"[Bot] Failed to rotate signal_history: {exc}")
+
+
 async def _append_signal_history(
     cycle: int, timestamp: str, signals: list[Signal], market_count: int
 ) -> None:
-    """Append one cycle's top signals to logs/signal_history.jsonl."""
+    """Append one cycle's top signals to logs/signal_history.jsonl. Rotates file if over max lines."""
     _SIGNAL_HISTORY.parent.mkdir(exist_ok=True)
+    _rotate_signal_history_if_needed()
     record = {
         "cycle":        cycle,
         "timestamp":    timestamp,
@@ -230,12 +248,13 @@ class Bot:
             f"  [{cycle_start.strftime('%H:%M UTC')}]"
         )
 
-        # 8. Show CONFLICT signals prominently if any found
+        # 8. Show CONFLICT signals prominently if any found; send Slack notification
         conflicts = [s for s in signals if s.confidence == Confidence.CONFLICT]
         if conflicts:
             print(f"\n  ◀ {len(conflicts)} CONFLICT signal(s) this cycle:")
             for s in conflicts:
                 print(s.pretty())
+            await notify_conflicts(conflicts, self._cycle)
         elif signals:
             # Show top 3 quietly
             print(f"\n  Top signals:")
