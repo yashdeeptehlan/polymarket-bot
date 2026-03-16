@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: three panels (Live Trades / Signals / Deprecated Trades + portfolio stats), mobile responsive. Stop-loss on YES/NO positions configurable via `STOP_LOSS_THRESHOLD`. Telegram alerts for CONFLICT/HIGH/stop-loss/trade/cycle. Railway private networking via `BOT_INTERNAL_URL`. SQLite state store at `/data/bot.db`. See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Dashboard: three panels (Live Trades / Signals / Deprecated Trades + portfolio stats), mobile responsive. Stop-loss on YES/NO positions configurable via `STOP_LOSS_THRESHOLD`. Telegram alerts for CONFLICT/HIGH/stop-loss/trade/cycle. Railway private networking via `BOT_INTERNAL_URL`. SQLite state store at `/data/bot.db`. Persistent files use `get_data_dir()` → `/data` (Railway volume) or `logs/` (local). See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 
@@ -125,12 +125,17 @@ Gold asset pattern excludes "Gold Card/Cards" and "gold medal" via negative look
 
 ### State persistence
 
+All persistent files are resolved via `src/paths.py` → `get_data_dir()`:
+- Returns `/data` if that directory exists and is writable (Railway persistent volume)
+- Falls back to `logs/` (created if absent) for local dev
+
 | File | Purpose |
 |------|---------|
-| `logs/paper_trades.jsonl` | Append-only trade log; replayed on startup to restore balance and open positions |
-| `logs/session.json` | `{"date": "YYYY-MM-DD", "session_pnl": float}` — daily loss limit persists across restarts |
-| `logs/signal_history.jsonl` | Per-cycle signal snapshots; rotated to last 1000 lines in bot.py |
-| `logs/bot.log` | Rotating log (10 MB, 7 days) |
+| `<data_dir>/paper_trades.jsonl` | Append-only trade log; replayed on startup to restore balance and open positions |
+| `<data_dir>/session.json` | `{"date": "YYYY-MM-DD", "session_pnl": float}` — daily loss limit persists across restarts |
+| `<data_dir>/signal_history.jsonl` | Per-cycle signal snapshots; rotated to last 1000 lines in bot.py |
+| `<data_dir>/bot.db` | SQLite state store (signals/portfolio/health); read on startup for immediate API serving |
+| `logs/bot.log` | Rotating log (10 MB, 7 days) — always in `logs/` |
 
 `PaperTrader._load_positions()` replays the full JSONL from the beginning each startup to compute correct balance: opens subtract, closes add back stake+pnl.
 

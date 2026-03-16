@@ -168,9 +168,20 @@ New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack in
 
 84/84 tests passing.
 
+### Critical path resolution fix (2026-03-16)
+
+**Problem:** `paper_trades.jsonl`, `session.json`, `signal_history.jsonl`, `bot.db`, and `portfolio_report.txt` were all hardcoded to `logs/` — an ephemeral Railway container path wiped on every deploy. Bot re-opened all closed positions on restart because it couldn't see its own trade log.
+
+**Fix — `src/paths.py`:**
+- New `get_data_dir() -> Path`: returns `/data` if it exists and is writable (Railway persistent volume), otherwise creates and returns `logs/`.
+- All five persistent-file modules updated: `paper_trade.py`, `bot.py`, `state_store.py`, `api.py`, `backcheck.py`.
+- `tests/test_scanner.py`: `_make_trader()` now sets `trader._session_file` as an instance attribute directly (was patching the removed module-level `_SESSION_FILE` constant).
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
-All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
+All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
 
 ---
 

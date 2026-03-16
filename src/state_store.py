@@ -25,21 +25,11 @@ from pathlib import Path
 
 from loguru import logger
 
-_CANDIDATE_PATHS = [Path("/data/bot.db"), Path("logs/bot.db")]
+from .paths import get_data_dir
 
 
 def _resolve_db_path() -> Path:
-    for p in _CANDIDATE_PATHS:
-        try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            # Probe write access with a quick connection
-            conn = sqlite3.connect(str(p))
-            conn.execute("SELECT 1")
-            conn.close()
-            return p
-        except (OSError, sqlite3.Error):
-            continue
-    return Path("logs/bot.db")  # last resort — mkdir may fail but we try
+    return get_data_dir() / "bot.db"
 
 
 class StateStore:

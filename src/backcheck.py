@@ -36,9 +36,11 @@ from typing import Optional
 import aiohttp
 from loguru import logger
 
+from .paths import get_data_dir
+
 _GAMMA_BASE            = "https://gamma-api.polymarket.com"
-_TRADE_LOG             = Path("logs/paper_trades.jsonl")
-_REPORT_PATH           = Path("logs/portfolio_report.txt")
+_TRADE_LOG             = get_data_dir() / "paper_trades.jsonl"
+_REPORT_PATH           = get_data_dir() / "portfolio_report.txt"
 _TIMEOUT               = aiohttp.ClientTimeout(total=15)
 _CONCURRENCY           = 10    # max parallel market fetches
 _RESOLVED_YES_THRESH   = 0.99  # treat as resolved YES win/NO loss

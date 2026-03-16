@@ -39,12 +39,16 @@ from .internal_server import InternalServer
 from .live_trade import LiveTrader
 from .notifier import send_cycle_summary, send_signal_alert, send_stop_loss_alert, send_trade_alert
 from .paper_trade import PaperTrader
+from .paths import get_data_dir
 from .scanner import MarketScanner
 from .signals import Confidence, Signal, SignalEngine
 from .state_store import StateStore
 
-_SIGNAL_HISTORY = Path("logs/signal_history.jsonl")
 _SIGNAL_HISTORY_MAX_LINES = 1000   # rotate when exceeding (keeps last N lines)
+
+
+def _signal_history_path() -> Path:
+    return get_data_dir() / "signal_history.jsonl"
 _GAMMA_BASE     = "https://gamma-api.polymarket.com"
 _CLOSE_YES_THRESH = 0.95   # close YES positions when yes_price reaches this
 _CLOSE_NO_THRESH  = 0.05   # close NO positions when yes_price drops to this
@@ -69,14 +73,15 @@ def configure_logging() -> None:
 
 def _rotate_signal_history_if_needed() -> None:
     """If signal_history.jsonl exceeds max lines, keep only the last N lines."""
-    if not _SIGNAL_HISTORY.exists():
+    p = _signal_history_path()
+    if not p.exists():
         return
     try:
-        lines = _SIGNAL_HISTORY.read_text().strip().splitlines()
+        lines = p.read_text().strip().splitlines()
         if len(lines) <= _SIGNAL_HISTORY_MAX_LINES:
             return
         kept = lines[-_SIGNAL_HISTORY_MAX_LINES:]
-        _SIGNAL_HISTORY.write_text("\n".join(kept) + "\n")
+        p.write_text("\n".join(kept) + "\n")
         logger.info(f"[Bot] Rotated signal_history.jsonl: kept last {_SIGNAL_HISTORY_MAX_LINES} of {len(lines)} lines")
     except OSError as exc:
         logger.warning(f"[Bot] Failed to rotate signal_history: {exc}")
@@ -85,8 +90,9 @@ def _rotate_signal_history_if_needed() -> None:
 async def _append_signal_history(
     cycle: int, timestamp: str, signals: list[Signal], market_count: int
 ) -> None:
-    """Append one cycle's top signals to logs/signal_history.jsonl. Rotates file if over max lines."""
-    _SIGNAL_HISTORY.parent.mkdir(exist_ok=True)
+    """Append one cycle's top signals to signal_history.jsonl. Rotates file if over max lines."""
+    p = _signal_history_path()
+    p.parent.mkdir(exist_ok=True)
     _rotate_signal_history_if_needed()
     record = {
         "cycle":        cycle,
@@ -109,7 +115,7 @@ async def _append_signal_history(
             for s in signals
         ],
     }
-    async with aiofiles.open(_SIGNAL_HISTORY, "a") as f:
+    async with aiofiles.open(p, "a") as f:
         await f.write(json.dumps(record) + "\n")
 
 
@@ -498,7 +504,7 @@ class Bot:
         print(f"\n{'═'*64}")
         print(f"  Polymarket Bot — {mode} mode")
         print(f"  Cycle interval : {self._cycle_interval} minutes")
-        print(f"  Signal history : {_SIGNAL_HISTORY}")
+        print(f"  Signal history : {_signal_history_path()}")
         print(f"{'═'*64}\n")
 
         try:
@@ -529,7 +535,7 @@ class Bot:
         await self._server.stop()
         await self.scanner.close()
         logger.info(f"[Bot] Stopped after {self._cycle} cycle(s).")
-        print(f"\n  Bot stopped after {self._cycle} cycle(s). Signal history saved to {_SIGNAL_HISTORY}\n")
+        print(f"\n  Bot stopped after {self._cycle} cycle(s). Signal history saved to {_signal_history_path()}\n")
 
     def stop(self) -> None:
         logger.info("[Bot] Shutdown requested.")

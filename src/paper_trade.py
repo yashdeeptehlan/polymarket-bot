@@ -26,6 +26,7 @@ from pathlib import Path
 import aiofiles
 from loguru import logger
 
+from .paths import get_data_dir
 from .signals import Signal, SignalType
 
 
@@ -66,7 +67,6 @@ class ClosedTrade:
 
 _STARTING_BALANCE = 100.0
 _DAILY_LOSS_LIMIT = -10.0
-_SESSION_FILE     = Path("logs/session.json")
 
 
 class PaperTrader:
@@ -74,8 +74,9 @@ class PaperTrader:
         self.positions: dict[str, Position] = {}   # market_id -> Position
         self.closed_trades: list[ClosedTrade] = []
         self.session_pnl: float = 0.0              # realized P&L this session
-        self.trade_log_path = Path("logs/paper_trades.jsonl")
-        self.trade_log_path.parent.mkdir(exist_ok=True)
+        _data = get_data_dir()
+        self.trade_log_path = _data / "paper_trades.jsonl"
+        self._session_file  = _data / "session.json"
 
         # Replay full history to restore correct balance and open positions
         self.balance: float = float(os.getenv("PAPER_BALANCE", _STARTING_BALANCE))
@@ -153,10 +154,10 @@ class PaperTrader:
 
     def _load_session_pnl(self) -> None:
         """Restore today's session P&L from disk if the date matches."""
-        if not _SESSION_FILE.exists():
+        if not self._session_file.exists():
             return
         try:
-            data = json.loads(_SESSION_FILE.read_text())
+            data = json.loads(self._session_file.read_text())
             today = datetime.now(timezone.utc).date().isoformat()
             if data.get("date") == today:
                 self.session_pnl = float(data.get("session_pnl", 0.0))
@@ -172,7 +173,7 @@ class PaperTrader:
         """Persist today's session P&L to disk."""
         today = datetime.now(timezone.utc).date().isoformat()
         try:
-            _SESSION_FILE.write_text(
+            self._session_file.write_text(
                 json.dumps({"date": today, "session_pnl": self.session_pnl})
             )
         except OSError as exc:

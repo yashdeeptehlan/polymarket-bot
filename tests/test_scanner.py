@@ -78,12 +78,10 @@ def _make_trader(log_path: Path, session_path: Path) -> PaperTrader:
     trader.closed_trades = []
     trader.session_pnl = 0.0
     trader.trade_log_path = log_path
+    trader._session_file  = session_path   # was module-level _SESSION_FILE
     trader.balance = _STARTING_BALANCE
 
-    with (
-        patch.dict(os.environ, {"PAPER_BALANCE": str(_STARTING_BALANCE)}),
-        patch.object(paper_trade_module, "_SESSION_FILE", session_path),
-    ):
+    with patch.dict(os.environ, {"PAPER_BALANCE": str(_STARTING_BALANCE)}):
         trader._load_positions()
         trader._load_session_pnl()
 

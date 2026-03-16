@@ -43,15 +43,18 @@ from fastapi.staticfiles import StaticFiles
 # Load .env so PAPER_BALANCE (and any other env) is available when API runs standalone
 load_dotenv()
 
+# Import after load_dotenv so get_data_dir() can read env if needed in future
+from src.paths import get_data_dir  # noqa: E402
+
 # Railway private networking: bot exposes an internal HTTP server on port 8001.
 # Set BOT_INTERNAL_URL=http://<service>.railway.internal:8001 to enable.
 # When set, /api/signals, /api/portfolio, /api/health proxy from the bot first.
 # Falls back to own scan / file replay when unset or unreachable.
 BOT_INTERNAL_URL = os.getenv("BOT_INTERNAL_URL", "").rstrip("/")
 
-_SIGNAL_HISTORY = Path("logs/signal_history.jsonl")
-_TRADE_LOG      = Path("logs/paper_trades.jsonl")
-_SESSION_FILE   = Path("logs/session.json")
+_SIGNAL_HISTORY   = get_data_dir() / "signal_history.jsonl"
+_TRADE_LOG        = get_data_dir() / "paper_trades.jsonl"
+_SESSION_FILE     = get_data_dir() / "session.json"
 _STARTING_BALANCE = float(os.getenv("PAPER_BALANCE", "100.0"))
 
 _CACHE_TTL_SECONDS = 1800  # 30 minutes
