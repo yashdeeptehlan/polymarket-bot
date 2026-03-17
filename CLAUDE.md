@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-17):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN. News integration live: `NEWS_BOOST` confidence tier (sort_key=1) between CONFLICT(0) and HIGH(2). `src/news_fetcher.py` fetches 5 RSS feeds, caches 5 min. `Signal` has `news_headline`/`news_age_minutes` fields. NEWS_BOOST fires when match < 15 min old. `feedparser>=6.0.0` in requirements. `frontend/dist/` rebuilt with NEWS_BOOST badge. 84 tests passing. See `AUDIT.md`.
+**Handoff (2026-03-17):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN. News integration: `NEWS_BOOST` tier between CONFLICT(0) and HIGH(2). SHORT_TERM labeling: `end_date_days` on Signal; markets resolving ≤7 days get `⚡ SHORT` badge and sorted first within tier. Sort key: `(confidence.sort_key, 0 if short_term else 1, -edge)`. Telegram summary shows SHORT-TERM count. `feedparser>=6.0.0` in requirements. `frontend/dist/` rebuilt. See `AUDIT.md`.
 
 ## Commands
 
@@ -125,9 +125,9 @@ Find the service name in Railway dashboard → bot service → Settings → Serv
 3. **EV filter** — NO positions priced ≥0.85 require `HIGH` confidence AND spot >25% from target
 4. **News boost** — `match_news_to_signal(s, news_items)` returns top-3 matches by keyword overlap; if best match age ≤ `NEWS_BOOST_MAX_AGE_MINUTES` (default 15), confidence is elevated to `NEWS_BOOST`
 
-Sort order: `CONFLICT → NEWS_BOOST → HIGH → MEDIUM → LOW`, then by edge within tier.
+Sort key: `(confidence.sort_key, 0 if end_date_days in (0,7] else 1, -edge)` — SHORT_TERM signals (≤7 days) float to the top of each confidence tier.
 
-`Signal` dataclass includes `end_date: str`, `category: str` (CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER), `news_headline: str` (empty if no match), `news_age_minutes: int` (-1 if no match). All serialized in signal history, API cache, and paper trade log.
+`Signal` dataclass includes `end_date: str`, `end_date_days: float` (-1 = unknown), `category: str` (CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER), `news_headline: str` (empty if no match), `news_age_minutes: int` (-1 if no match). All serialized in signal history, API cache, and paper trade log.
 
 ### News fetcher
 

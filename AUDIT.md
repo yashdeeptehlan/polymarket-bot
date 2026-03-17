@@ -286,6 +286,21 @@ New feature: market signals with matching recent news get elevated to a **NEWS_B
 - `_make_bot()` and `test_default_is_paper_mode` patched with `src.bot.NewsFetcher`
 - **84/84 tests passing**
 
+### SHORT_TERM signal labeling (2026-03-17)
+
+Markets resolving within 7 days are now labeled and prioritized separately.
+
+- `Signal.end_date_days: float` — days until resolution computed in `evaluate()`; `-1.0` if end_date absent/unparseable. `_days_until()` helper reuses existing `fromisoformat` logic.
+- `_SHORT_TERM_MAX_DAYS = 7` constant in `signals.py`
+- Sort key updated: `(confidence.sort_key, 0 if short_term else 1, -edge)` — SHORT_TERM signals bubble to top of each confidence tier without changing cross-tier ordering
+- `bot.py`: `n_short_term` counter; cycle print includes `| N SHORT-TERM |`; passed to `send_cycle_summary()`
+- `notifier.py`: `send_cycle_summary()` gains `short_term_count` param; appends `⚡ SHORT-TERM: X signals (resolve in <7 days)` line
+- `api.py`: `end_date_days` serialized in `_run_scan()`
+- Dashboard: `SignalsTable.jsx` computes `daysUntil(end_date)` in JS (no API dependency); `⚡ SHORT` amber badge rendered inline next to end date when days ≤ 7; sort also applies SHORT_TERM-first within tier. `.badge-short` CSS in App.css.
+- `frontend/dist/` rebuilt
+
+84/84 tests passing (sort key change is neutral for existing tests — all `make_signal` calls use default `end_date=""` → `end_date_days=-1.0` → `is_short=1`).
+
 ### Health: 🟢 GREEN (paper trading)
 
 All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. News integration active: `NEWS_BOOST` tier elevates signals with matching recent RSS news. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
