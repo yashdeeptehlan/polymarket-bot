@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Default trade size $1.0 flat. Two-speed loop: 30-min full scan + 5-min position check. Averaging down gated by `AVERAGING_DOWN=false`. Category detection: CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER. Dashboard: 5 panels, category columns, prices cached (60s TTL, CoinGecko-failure-safe). `get_health()` normalizes bot_internal field names. Scanner tracks `pages_fetched`. `frontend/dist/` rebuilt and committed (`.gitignore` has `!frontend/dist/**` exception). Paper trading reset to $100 clean state. See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Default trade size $1.0 flat. Two-speed loop: 30-min full scan + 5-min position check. Averaging down gated by `AVERAGING_DOWN=false`. Category detection: CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER. Dashboard: 5 panels, category columns, prices cached (60s TTL, CoinGecko-failure-safe). `get_health()` normalizes bot_internal field names. Scanner tracks `pages_fetched`; `SCAN_TIMEOUT=300` required on Railway to prevent per-page timeout truncating scan at ~10k markets. `frontend/dist/` rebuilt. Paper trading reset. See `.claude/todo.md` and `AUDIT.md`.
 
 ## Commands
 

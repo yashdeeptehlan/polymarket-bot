@@ -230,6 +230,20 @@ New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack in
 
 84/84 tests passing.
 
+### Fix scan truncating at ~10,000 markets on Railway (2026-03-16)
+
+**Root cause:** Per-page `aiohttp.ClientTimeout(total=30)` was hardcoded. On Railway, individual Gamma API page fetches occasionally exceed 30s; after 3 consecutive timeouts the paginator stops (~100 pages in = ~10,000 markets). The retry decorator also only caught `aiohttp.ClientError`, missing bare `asyncio.TimeoutError`.
+
+**Fixes:**
+- `SCAN_TIMEOUT` env var (default `30`) controls per-page HTTP timeout; set `300` on Railway
+- `MarketScanner._session_get()` uses `self.page_timeout` instead of hardcoded 30
+- Both `_fetch_page_retrying` and `_fetch_page_stale_retrying` now retry on `(aiohttp.ClientError, asyncio.TimeoutError)`
+- `.env.example` documents `SCAN_TIMEOUT=300` for Railway
+
+**Railway action required:** Add `SCAN_TIMEOUT=300` to bot service variables. Next scan should log `Full scan complete: 349 pages, 18812 markets`.
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
 All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.

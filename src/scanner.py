@@ -37,6 +37,10 @@ class MarketScanner:
         self.min_liquidity  = float(os.getenv("MIN_LIQUIDITY", 500))
         self.min_days_out   = int(os.getenv("SCANNER_MIN_DAYS_OUT", 5))
         self.max_pages      = int(os.getenv("SCAN_MAX_PAGES", 0))
+        # Per-page HTTP timeout in seconds.  Railway's network can be slower
+        # than local dev; set SCAN_TIMEOUT=300 in Railway env to avoid
+        # individual page fetches timing out mid-scan.
+        self.page_timeout   = int(os.getenv("SCAN_TIMEOUT", 30))
         self.pages_fetched  = 0   # pages fetched in the last scan() call
         self._session: aiohttp.ClientSession | None = None
 
@@ -46,7 +50,7 @@ class MarketScanner:
 
     async def _session_get(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            timeout = aiohttp.ClientTimeout(total=30)
+            timeout = aiohttp.ClientTimeout(total=self.page_timeout)
             self._session = aiohttp.ClientSession(timeout=timeout)
         return self._session
 
@@ -78,18 +82,18 @@ class MarketScanner:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(min=1, max=10),
-        retry=retry_if_exception_type(aiohttp.ClientError),
+        retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError)),
     )
     async def _fetch_page_retrying(
         self, session: aiohttp.ClientSession, offset: int
     ) -> list[dict]:
-        """Fetch one page with up to 3 retries on network errors."""
+        """Fetch one page with up to 3 retries on network errors or timeouts."""
         return await self._fetch_page(session, offset)
 
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(min=1, max=10),
-        retry=retry_if_exception_type(aiohttp.ClientError),
+        retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError)),
     )
     async def _fetch_page_stale_retrying(
         self,
