@@ -178,6 +178,7 @@ async def send_cycle_summary(
     conflict_count: int,
     session_pnl: float,
     news_boost_count: int = 0,
+    short_term_count: int = 0,
 ) -> None:
     """
     Send a cycle digest. Only fires when:
@@ -188,13 +189,15 @@ async def send_cycle_summary(
     if conflict_count == 0 and news_boost_count == 0 and cycle % 10 != 0:
         return
 
-    pnl_tag     = "🟢" if session_pnl >= 0 else "🔴"
-    news_line   = f" | 📰 NEWS-BOOST: <b>{news_boost_count}</b>" if news_boost_count else ""
+    pnl_tag      = "🟢" if session_pnl >= 0 else "🔴"
+    news_line    = f" | 📰 NEWS-BOOST: <b>{news_boost_count}</b>" if news_boost_count else ""
+    short_line   = f"\n⚡ SHORT-TERM: <b>{short_term_count}</b> signals (resolve in &lt;7 days)" if short_term_count else ""
     text = (
         f"📊 <b>Cycle {cycle}</b> | {market_count:,} markets\n"
         f"Signals: <b>{signal_count}</b> | HIGH: <b>{high_count}</b>"
         f"{news_line} | CONFLICT: <b>{conflict_count}</b>\n"
         f"{pnl_tag} Session P&amp;L: <b>${session_pnl:+.2f}</b>"
+        f"{short_line}"
     )
 
     await _send(text)

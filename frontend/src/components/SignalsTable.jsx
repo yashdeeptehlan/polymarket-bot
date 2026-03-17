@@ -8,6 +8,13 @@ function fmtEndDate(iso) {
   } catch { return '—' }
 }
 
+function daysUntil(iso) {
+  if (!iso) return null
+  try {
+    return (new Date(iso) - Date.now()) / 86400000
+  } catch { return null }
+}
+
 export default function SignalsTable({ signals, loading, positions }) {
   if (loading) return <div className="empty-state">Loading signals…</div>
   if (!signals || signals.length === 0) {
@@ -21,7 +28,12 @@ export default function SignalsTable({ signals, loading, positions }) {
     .filter(s => !openIds.has(s.market_id))
     .sort((a, b) => {
       const td = (TIER[a.confidence] ?? 4) - (TIER[b.confidence] ?? 4)
-      return td !== 0 ? td : (b.edge ?? 0) - (a.edge ?? 0)
+      if (td !== 0) return td
+      // Within same tier: SHORT_TERM first
+      const aShort = (daysUntil(a.end_date) ?? 999) <= 7 ? 0 : 1
+      const bShort = (daysUntil(b.end_date) ?? 999) <= 7 ? 0 : 1
+      if (aShort !== bShort) return aShort - bShort
+      return (b.edge ?? 0) - (a.edge ?? 0)
     })
 
   if (pending.length === 0) {
@@ -51,6 +63,8 @@ export default function SignalsTable({ signals, loading, positions }) {
               ? `${pvt >= 0 ? '+' : ''}${(pvt * 100).toFixed(1)}%`
               : '—'
             const cat      = s.category || ''
+            const days     = daysUntil(s.end_date)
+            const isShort  = days != null && days > 0 && days <= 7
 
             return (
               <tr key={s.market_id ?? i} className={`conf-${s.confidence}`}>
@@ -83,7 +97,15 @@ export default function SignalsTable({ signals, loading, positions }) {
                 <td className="mono">{s.yes_price?.toFixed(3) ?? '—'}</td>
                 <td className="mono dim">{s.edge != null ? `+${s.edge.toFixed(4)}` : '—'}</td>
                 <td className={`mono ${pvtClass}`}>{pvtStr}</td>
-                <td className="mono dim ends-cell">{fmtEndDate(s.end_date)}</td>
+                <td className="mono dim ends-cell">
+                  {fmtEndDate(s.end_date)}
+                  {isShort && (
+                    <span
+                      className="badge-short"
+                      title={`Resolves in ${days.toFixed(1)} days`}
+                    >⚡ SHORT</span>
+                  )}
+                </td>
               </tr>
             )
           })}

@@ -88,6 +88,7 @@ class Signal:
     category:         str            = field(default="OTHER") # CRYPTO|POLITICS|MACRO|SPORTS|TECH|OTHER
     news_headline:    str            = field(default="")      # top matching news headline (if any)
     news_age_minutes: int            = field(default=-1)      # minutes since news published (-1 = none)
+    end_date_days:    float          = field(default=-1.0)    # days until resolution (-1 = unknown)
 
     def pretty(self) -> str:
         bar = "█" * int(self.market_price * 20)
@@ -123,8 +124,9 @@ _PRICE_MAX    = 0.95
 _DEAD_ZONE_LO = 0.45
 _DEAD_ZONE_HI = 0.55
 
-_HIGH_THRESHOLD = 0.15   # spot >15% from target → HIGH
-_LOW_THRESHOLD  = 0.05   # spot <5% from target  → LOW
+_HIGH_THRESHOLD    = 0.15   # spot >15% from target → HIGH
+_LOW_THRESHOLD     = 0.05   # spot <5% from target  → LOW
+_SHORT_TERM_MAX_DAYS = 7    # markets resolving within this many days are SHORT_TERM
 
 # Minimum EV filter for high-priced NO positions
 # A NO at 0.95 only pays 5.3% if correct — not worth it without strong conviction.
@@ -249,6 +251,16 @@ class SignalEngine:
     # ------------------------------------------------------------------
     # Filters
     # ------------------------------------------------------------------
+
+    def _days_until(self, end_date: str) -> float:
+        """Return days from now until end_date, or -1.0 if unparseable."""
+        if not end_date:
+            return -1.0
+        try:
+            end_dt = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
+            return (end_dt - self._now()).total_seconds() / 86_400
+        except ValueError:
+            return -1.0
 
     def _check_time(self, end_date: str) -> str | None:
         if not end_date:
@@ -515,6 +527,7 @@ class SignalEngine:
             recommended_size=self.recommended_size,
             reason=reason,
             end_date=end_date,
+            end_date_days=round(self._days_until(end_date), 2),
             category=self._detect_category(question),
         )
 
@@ -589,17 +602,25 @@ class SignalEngine:
                         s.news_headline   = best.headline
                         s.news_age_minutes = best.age_minutes()
 
-        # Re-sort: CONFLICT first, then NEWS_BOOST, HIGH, MEDIUM, LOW; edge within tier
-        top.sort(key=lambda s: (s.confidence.sort_key, -s.edge))
+        # Re-sort: CONFLICT first, then NEWS_BOOST, HIGH, MEDIUM, LOW;
+        # within each tier, SHORT_TERM signals (resolving ≤7 days) appear first,
+        # then by edge descending.
+        def _sort_key(s: Signal) -> tuple:
+            is_short = 0 if (0 < s.end_date_days <= _SHORT_TERM_MAX_DAYS) else 1
+            return (s.confidence.sort_key, is_short, -s.edge)
+
+        top.sort(key=_sort_key)
         top = top[:self.top_n]
 
         conflict_n    = sum(1 for s in top if s.confidence == Confidence.CONFLICT)
         news_boost_n  = sum(1 for s in top if s.confidence == Confidence.NEWS_BOOST)
         high_n        = sum(1 for s in top if s.confidence == Confidence.HIGH)
+        short_term_n  = sum(1 for s in top if 0 < s.end_date_days <= _SHORT_TERM_MAX_DAYS)
         logger.info(
             f"SignalEngine: {len(markets)} markets → {len(signals)} signals "
             f"→ pool {self.pool_size} → EV dropped {ev_dropped} → returning {len(top)}"
             f" | CONFLICT={conflict_n} NEWS_BOOST={news_boost_n} HIGH={high_n}"
+            f" SHORT_TERM={short_term_n}"
         )
         return top
 

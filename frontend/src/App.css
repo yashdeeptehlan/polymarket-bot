@@ -288,6 +288,22 @@ tbody tr.conf-LOW        { border-left-color: #30363d; }
   border: 1px solid #21262d;
 }
 
+/* SHORT-TERM urgency badge — inline, next to end date */
+.badge-short {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.08rem 0.32rem;
+  border-radius: 3px;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  background: #1c1400;
+  color: #f0c000;
+  border: 1px solid #5a4200;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
 .side-badge {
   display: inline-block;
   padding: 0.12rem 0.4rem;

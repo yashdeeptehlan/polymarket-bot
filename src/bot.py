@@ -112,6 +112,7 @@ async def _append_signal_history(
                 "price_vs_target": s.price_vs_target,
                 "confidence_reason": s.confidence_reason,
                 "end_date":        s.end_date,
+                "end_date_days":   s.end_date_days,
                 "category":        s.category,
             }
             for s in signals
@@ -307,6 +308,7 @@ class Bot:
                     "confidence_reason": s.confidence_reason,
                     "price_vs_target":   s.price_vs_target,
                     "end_date":          s.end_date,
+                    "end_date_days":     s.end_date_days,
                     "category":          s.category,
                     "news_headline":     s.news_headline,
                     "news_age_minutes":  s.news_age_minutes,
@@ -425,12 +427,14 @@ class Bot:
         n_high       = sum(1 for s in signals if s.confidence == Confidence.HIGH)
         n_news_boost = sum(1 for s in signals if s.confidence == Confidence.NEWS_BOOST)
         n_conflict   = sum(1 for s in signals if s.confidence == Confidence.CONFLICT)
+        n_short_term = sum(1 for s in signals if 0 < s.end_date_days <= 7)
         logger.info(
             f"[Bot] Full scan complete: "
             f"{self.scanner.pages_fetched} pages, "
             f"{len(markets):,} markets, "
             f"{len(signals)} signals "
-            f"({n_high} HIGH, {n_news_boost} NEWS-BOOSTED, {n_conflict} CONFLICT)"
+            f"({n_high} HIGH, {n_news_boost} NEWS-BOOSTED, {n_conflict} CONFLICT, "
+            f"{n_short_term} SHORT-TERM)"
         )
 
         # 6. Persist signal history
@@ -479,13 +483,15 @@ class Bot:
             mode_note = " | observe only"
         if auto_closed:
             mode_note += f" | {auto_closed} auto-closed"
-        news_note = f" | {n_news_boost} NEWS-BOOSTED" if n_news_boost else ""
+        news_note  = f" | {n_news_boost} NEWS-BOOSTED" if n_news_boost else ""
+        short_note = f" | {n_short_term} SHORT-TERM" if n_short_term else ""
         print(
             f"\n  Cycle {self._cycle:>3} "
             f"| {len(markets):>6,} markets "
             f"| {len(signals):>3} signals "
             f"| {n_high} HIGH"
             f"{news_note}"
+            f"{short_note}"
             f" | {n_conflict} CONFLICT"
             f"{mode_note}"
             f"  [{cycle_start.strftime('%H:%M UTC')}]"
@@ -519,6 +525,7 @@ class Bot:
             conflict_count=n_conflict,
             session_pnl=session_pnl,
             news_boost_count=n_news_boost,
+            short_term_count=n_short_term,
         )
         print()
 
