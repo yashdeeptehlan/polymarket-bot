@@ -301,6 +301,18 @@ Markets resolving within 7 days are now labeled and prioritized separately.
 
 84/84 tests passing (sort key change is neutral for existing tests — all `make_signal` calls use default `end_date=""` → `end_date_days=-1.0` → `is_short=1`).
 
+### Scanner keepalive fix for Railway TCP idle timeout (2026-03-17)
+
+**Root cause confirmed:** Diagnostic scan (385 pages, no liquidity filter) showed liquid markets are distributed throughout all pages (82–87% liquid on pages 0–129, 33–46% on pages 130–384). Pages 0–99 = exactly 10,000 markets — matching what Railway was reporting. The stop at page ~100 is Railway's TCP idle timeout killing the connection, not a liquidity cliff.
+
+**Fixes in `scanner.py`:**
+- `await asyncio.sleep(self.page_delay)` between each page (default `SCAN_PAGE_DELAY=0.1`s, configurable). Adds ~38s to a full 385-page scan; well within the 30-min cycle. Set `SCAN_PAGE_DELAY=0` to disable.
+- Heartbeat `logger.info` every 50 pages: `[scan] heartbeat: 50 pages, N markets so far`. Generates log output that prevents Railway's idle timeout from triggering between quiet stretches.
+
+**`.env.example`:** `SCAN_PAGE_DELAY=0.1` documented. Market count updated to `~385 pages / 38k markets` (Polymarket has grown from 18,812 → 38,572 total, 20,786 with liq≥$500).
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
 All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. News integration active: `NEWS_BOOST` tier elevates signals with matching recent RSS news. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.

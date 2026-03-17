@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-17):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN. News integration: `NEWS_BOOST` tier between CONFLICT(0) and HIGH(2). SHORT_TERM labeling: `end_date_days` on Signal; markets resolving ≤7 days get `⚡ SHORT` badge and sorted first within tier. Sort key: `(confidence.sort_key, 0 if short_term else 1, -edge)`. Telegram summary shows SHORT-TERM count. `feedparser>=6.0.0` in requirements. `frontend/dist/` rebuilt. See `AUDIT.md`.
+**Handoff (2026-03-17):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN. News integration: `NEWS_BOOST` tier. SHORT_TERM labeling with `⚡ SHORT` badge. Scanner keepalive: 100ms inter-page delay (`SCAN_PAGE_DELAY=0.1`) + heartbeat log every 50 pages — prevents Railway TCP idle timeout from killing scan at ~100 pages. Polymarket now has ~385 pages / 38,572 markets / 20,786 liquid. See `AUDIT.md`.
 
 ## Commands
 
