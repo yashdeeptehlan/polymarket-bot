@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-17):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN. News integration: `NEWS_BOOST` tier. SHORT_TERM labeling with `⚡ SHORT` badge. Scanner keepalive: 100ms inter-page delay + heartbeat every 50 pages. Trade history persistence fix: `internal_server.py` fallback now includes `closed_positions: []`; bot logs startup data dir; api.py logs data dir + BOT_INTERNAL_URL at import. Polymarket now ~385 pages / 38k markets. See `AUDIT.md`.
+**Handoff (2026-03-17):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN. News integration: `NEWS_BOOST` tier. SHORT_TERM labeling with `⚡ SHORT` badge. Scanner keepalive: 200ms inter-page delay (`SCAN_PAGE_DELAY=0.2`) + heartbeat every 25 pages + `Connection: keep-alive` header. CoinGecko 429: wait 60s + retry once + stale cache fallback (`COINGECKO_RETRY_DELAY=60`). Trade history persistence fix via bot_internal. Polymarket now ~385 pages / 38k markets. See `AUDIT.md`.
 
 ## Commands
 

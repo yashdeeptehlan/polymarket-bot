@@ -38,6 +38,12 @@ _YAHOO_CHART    = "https://query1.finance.yahoo.com/v8/finance/chart/{}"
 _YAHOO_HEADERS  = {"User-Agent": "Mozilla/5.0"}
 _TIMEOUT        = aiohttp.ClientTimeout(total=10)
 
+# Stale-cache fallback for CoinGecko 429 responses.
+# Keyed by frozenset(coin_ids) → (timestamp, result_dict).
+# Shared across both get_crypto_prices() and get_ticker_prices().
+import time as _time
+_cg_cache: dict[frozenset, tuple[float, dict]] = {}
+
 # Map our internal asset names → CoinGecko coin ids
 _COINGECKO_IDS: dict[str, str] = {
     "bitcoin":      "bitcoin",
@@ -61,38 +67,74 @@ _YAHOO_SYMBOLS: dict[str, str] = {
 async def get_crypto_prices(
     coin_ids: list[str],
     session: aiohttp.ClientSession | None = None,
+    params_extra: dict | None = None,
 ) -> dict[str, float]:
     """
     Batch-fetch USD prices for multiple CoinGecko coin ids in a single request.
     Returns a dict of coin_id → price. Missing ids are omitted (not raised).
-    On 429 (rate limit), logs clearly and returns {} so callers don't silently lose validation.
+
+    On 429: waits COINGECKO_RETRY_DELAY seconds (default 60) and retries once.
+    If still 429, returns stale cache if available, else {}.
     Pass an existing session to avoid creating a new one per call.
     """
     if not coin_ids:
         return {}
+    retry_delay = int(os.getenv("COINGECKO_RETRY_DELAY", "60"))
+    cache_key   = frozenset(coin_ids)
     params = {"ids": ",".join(coin_ids), "vs_currencies": "usd"}
+    if params_extra:
+        params.update(params_extra)
+
+    async def _fetch(sess: aiohttp.ClientSession) -> dict | None:
+        """Returns parsed data dict on success, None on 429, raises on other errors."""
+        async with sess.get(_COINGECKO_URL, params=params) as resp:
+            if resp.status == 429:
+                return None
+            resp.raise_for_status()
+            return await resp.json()
 
     async def _do(sess: aiohttp.ClientSession) -> dict[str, float]:
         try:
-            async with sess.get(_COINGECKO_URL, params=params) as resp:
-                if resp.status == 429:
+            data = await _fetch(sess)
+            if data is None:
+                # First 429 — wait and retry once
+                logger.warning(
+                    f"[pricer] CoinGecko rate limited (429), "
+                    f"waiting {retry_delay}s then retrying…"
+                )
+                await asyncio.sleep(retry_delay)
+                try:
+                    data = await _fetch(sess)
+                except aiohttp.ClientError:
+                    data = None
+            if data is None:
+                # Still 429 — fall back to stale cache
+                cached = _cg_cache.get(cache_key)
+                if cached:
+                    age = int(_time.monotonic() - cached[0])
                     logger.warning(
-                        "[pricer] CoinGecko rate limit (429) — crypto prices skipped this cycle. "
-                        "Consider reducing scan frequency or adding a cache."
+                        f"[pricer] CoinGecko rate limited, "
+                        f"using cached prices ({age}s old)"
                     )
-                    return {}
-                resp.raise_for_status()
-                data = await resp.json()
+                    return cached[1]
+                logger.warning("[pricer] CoinGecko rate limited, no cached prices available")
+                return {}
         except aiohttp.ClientError as exc:
             logger.warning(f"[pricer] CoinGecko request failed: {exc}")
             return {}
+
         result = {}
         for cid in coin_ids:
             if cid in data:
-                result[cid] = float(data[cid]["usd"])
-                logger.debug(f"[pricer] {cid} = ${result[cid]:,.4f}")
+                val = data[cid].get("usd") if isinstance(data[cid], dict) else data[cid]
+                if val is not None:
+                    result[cid] = float(val)
+                    logger.debug(f"[pricer] {cid} = ${result[cid]:,.4f}")
             else:
                 logger.warning(f"[pricer] CoinGecko returned no data for {cid!r}")
+
+        if result:
+            _cg_cache[cache_key] = (_time.monotonic(), result)
         return result
 
     if session is not None:
@@ -264,28 +306,68 @@ async def get_ticker_prices() -> dict[str, dict]:
 
     # All requests share one session
     async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
-        # Single CoinGecko request with 24h change included
-        coin_ids = list(_TICKER_CRYPTOS.values())
+        # Single CoinGecko request with 24h change included.
+        # Delegates to get_crypto_prices() for retry + stale-cache logic;
+        # passes include_24hr_change via params_extra so the response shape
+        # includes usd_24h_change alongside usd.
+        coin_ids   = list(_TICKER_CRYPTOS.values())
+        retry_delay = int(os.getenv("COINGECKO_RETRY_DELAY", "60"))
+        cache_key   = frozenset(coin_ids)
         params = {
             "ids": ",".join(coin_ids),
             "vs_currencies": "usd",
             "include_24hr_change": "true",
         }
-        try:
-            async with session.get(_COINGECKO_URL, params=params) as resp:
+
+        async def _fetch_ticker(sess: aiohttp.ClientSession) -> dict | None:
+            async with sess.get(_COINGECKO_URL, params=params) as resp:
                 if resp.status == 429:
-                    logger.warning("[pricer] CoinGecko rate limit (429) — ticker prices unavailable")
-                else:
-                    resp.raise_for_status()
-                    data = await resp.json()
+                    return None
+                resp.raise_for_status()
+                return await resp.json()
+
+        try:
+            data = await _fetch_ticker(session)
+            if data is None:
+                logger.warning(
+                    f"[pricer] CoinGecko rate limited (429), "
+                    f"waiting {retry_delay}s then retrying…"
+                )
+                await asyncio.sleep(retry_delay)
+                try:
+                    data = await _fetch_ticker(session)
+                except Exception:
+                    data = None
+            if data is None:
+                cached = _cg_cache.get(cache_key)
+                if cached:
+                    age = int(_time.monotonic() - cached[0])
+                    logger.warning(
+                        f"[pricer] CoinGecko rate limited, "
+                        f"using cached prices ({age}s old)"
+                    )
+                    # cached[1] is coin_id → price (float); rebuild ticker shape
                     id_to_asset = {v: k for k, v in _TICKER_CRYPTOS.items()}
-                    for cid, info in data.items():
+                    for cid, price in cached[1].items():
                         asset = id_to_asset.get(cid)
                         if asset:
-                            price = info.get("usd")
-                            chg = info.get("usd_24h_change")
-                            result[asset]["price"] = float(price) if price else None
-                            result[asset]["change_24h"] = round(float(chg), 4) if chg is not None else None
+                            result[asset]["price"] = price
+                else:
+                    logger.warning("[pricer] CoinGecko rate limited, no cached ticker prices")
+            else:
+                id_to_asset = {v: k for k, v in _TICKER_CRYPTOS.items()}
+                simple_cache: dict[str, float] = {}
+                for cid, info in data.items():
+                    asset = id_to_asset.get(cid)
+                    if asset:
+                        price = info.get("usd")
+                        chg   = info.get("usd_24h_change")
+                        result[asset]["price"]     = float(price) if price else None
+                        result[asset]["change_24h"] = round(float(chg), 4) if chg is not None else None
+                    if info.get("usd"):
+                        simple_cache[cid] = float(info["usd"])
+                if simple_cache:
+                    _cg_cache[cache_key] = (_time.monotonic(), simple_cache)
         except Exception as exc:
             logger.warning(f"[pricer] Ticker crypto fetch failed: {exc}")
 

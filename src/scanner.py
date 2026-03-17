@@ -41,7 +41,7 @@ class MarketScanner:
         # than local dev; set SCAN_TIMEOUT=300 in Railway env to avoid
         # individual page fetches timing out mid-scan.
         self.page_timeout   = int(os.getenv("SCAN_TIMEOUT", 30))
-        self.page_delay     = float(os.getenv("SCAN_PAGE_DELAY", 0.1))
+        self.page_delay     = float(os.getenv("SCAN_PAGE_DELAY", 0.2))
         self.pages_fetched  = 0   # pages fetched in the last scan() call
         self._session: aiohttp.ClientSession | None = None
 
@@ -52,7 +52,10 @@ class MarketScanner:
     async def _session_get(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             timeout = aiohttp.ClientTimeout(total=self.page_timeout)
-            self._session = aiohttp.ClientSession(timeout=timeout)
+            self._session = aiohttp.ClientSession(
+                timeout=timeout,
+                headers={"Connection": "keep-alive"},
+            )
         return self._session
 
     async def close(self) -> None:
@@ -178,6 +181,7 @@ class MarketScanner:
     async def _paginate(
         self,
         parse_fn,
+
         label: str,
     ) -> list[dict]:
         """
@@ -230,9 +234,9 @@ class MarketScanner:
                 f"{len(results)} passing filter so far"
             )
 
-            # Heartbeat every 50 pages — generates log activity that keeps
+            # Heartbeat every 25 pages — generates log activity that keeps
             # Railway's TCP idle timeout from killing the connection mid-scan.
-            if pages_fetched % 50 == 0:
+            if pages_fetched % 25 == 0:
                 logger.info(
                     f"[scan] heartbeat: {pages_fetched} pages, "
                     f"{len(results)} markets so far"
@@ -244,7 +248,7 @@ class MarketScanner:
 
             # Small inter-page delay — keeps the connection alive on Railway
             # and avoids hitting Gamma API rate limits.
-            # Default 0.1s adds ~38s to a full 385-page scan; configurable
+            # Default 0.2s adds ~77s to a full 385-page scan; configurable
             # via SCAN_PAGE_DELAY env var (set 0 to disable).
             if self.page_delay > 0:
                 await asyncio.sleep(self.page_delay)

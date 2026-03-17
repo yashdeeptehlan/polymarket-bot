@@ -331,6 +331,22 @@ Markets resolving within 7 days are now labeled and prioritized separately.
 
 84/84 tests passing.
 
+### Scanner keepalive + CoinGecko 429 backoff (2026-03-17)
+
+**Scanner keepalive improvements (`scanner.py`):**
+- `SCAN_PAGE_DELAY` default increased from `0.1` → `0.2`s (~77s on 385-page scan)
+- Heartbeat log now fires every **25** pages (was 50) for more frequent TCP keepalive
+- `aiohttp.ClientSession` created with `headers={"Connection": "keep-alive"}` so the underlying TCP connection explicitly requests keepalive from the server
+
+**CoinGecko 429 exponential backoff (`pricer.py`):**
+- On 429: logs warning, waits `COINGECKO_RETRY_DELAY` seconds (default `60`), retries once
+- If retry is still 429 or fails: returns stale cache with `[pricer] CoinGecko rate limited, using cached prices (Xs old)` log
+- If no cache exists yet: returns `{}` with warning
+- Stale cache (`_cg_cache`) is a module-level dict keyed by `frozenset(coin_ids)` → `(monotonic_timestamp, result_dict)`; shared by both `get_crypto_prices()` (signal validation) and `get_ticker_prices()` (dashboard ticker)
+- `get_ticker_prices()` also rebuilds the simple price cache on each successful fetch (without 24h change) so the cache is always fresh for fallback
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
 All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. News integration active: `NEWS_BOOST` tier elevates signals with matching recent RSS news. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). Trade history persists via bot_internal path. 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
