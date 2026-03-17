@@ -152,6 +152,8 @@ class Bot:
         self._server = InternalServer(self._internal_state)
 
         # Pre-populate from SQLite so first request before cycle 1 isn't empty
+        data_dir = get_data_dir()
+        logger.info(f"[Bot] Data directory: {data_dir}")
         for key in ("signals", "portfolio", "health"):
             saved = self._store.get(key)
             if saved:

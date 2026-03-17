@@ -313,9 +313,27 @@ Markets resolving within 7 days are now labeled and prioritized separately.
 
 84/84 tests passing.
 
+### Trade history persistence fix (2026-03-17)
+
+**Problem:** Closed trade history (DeprecatedTrades panel) was lost on every Railway redeploy of the API service. Root cause: `api.py`'s file-fallback path calls `get_data_dir() / "paper_trades.jsonl"` — on the API service (robust-hope), which has **no** `/data` volume, this resolves to an empty `logs/paper_trades.jsonl`.
+
+**Fixes:**
+- `internal_server.py`: portfolio fallback dict now includes `"closed_positions": []` — previously the fallback omitted this key entirely, causing the API to return no trade history even when the bot was online but between cycles
+- `bot.py`: added startup log `[Bot] Data directory: {data_dir}` immediately after SQLite pre-population, making it visible in Railway logs which path the bot is using
+- `api.py`: added startup `print()` showing data directory and `BOT_INTERNAL_URL` value at import time — makes Railway API logs show whether `BOT_INTERNAL_URL` is configured and which fallback path is active
+
+**Data flow (confirmed correct):**
+- Bot writes `closed_positions` to both `_internal_state["portfolio"]` and SQLite after each cycle (`_snapshot_portfolio()` line 375 in bot.py)
+- On startup, bot pre-populates `_internal_state` from SQLite (so closed trades are available before cycle 1)
+- API reads `closed_positions` from `BOT_INTERNAL_URL/internal/portfolio` when set (falling back to file-replay only when bot_internal is unreachable)
+
+**Railway action required:** Ensure `BOT_INTERNAL_URL=http://<bot-service>.railway.internal:8001` is set in the API service variables.
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
-All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. News integration active: `NEWS_BOOST` tier elevates signals with matching recent RSS news. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
+All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. News integration active: `NEWS_BOOST` tier elevates signals with matching recent RSS news. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). Trade history persists via bot_internal path. 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
 
 ---
 

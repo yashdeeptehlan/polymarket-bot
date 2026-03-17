@@ -52,10 +52,17 @@ from src.paths import get_data_dir  # noqa: E402
 # Falls back to own scan / file replay when unset or unreachable.
 BOT_INTERNAL_URL = os.getenv("BOT_INTERNAL_URL", "").rstrip("/")
 
-_SIGNAL_HISTORY   = get_data_dir() / "signal_history.jsonl"
-_TRADE_LOG        = get_data_dir() / "paper_trades.jsonl"
-_SESSION_FILE     = get_data_dir() / "session.json"
+_data_dir         = get_data_dir()
+_SIGNAL_HISTORY   = _data_dir / "signal_history.jsonl"
+_TRADE_LOG        = _data_dir / "paper_trades.jsonl"
+_SESSION_FILE     = _data_dir / "session.json"
 _STARTING_BALANCE = float(os.getenv("PAPER_BALANCE", "100.0"))
+
+print(
+    f"[API] Data directory: {_data_dir} | "
+    f"BOT_INTERNAL_URL: {BOT_INTERNAL_URL or '(not set — standalone mode)'}",
+    flush=True,
+)
 
 _CACHE_TTL_SECONDS  = 1800  # 30 minutes
 _PRICES_CACHE_TTL   = 60   # seconds — return cached prices if fresher than this

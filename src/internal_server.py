@@ -32,7 +32,7 @@ _PORT = int(os.getenv("INTERNAL_PORT", "8001"))
 
 _FALLBACKS: dict[str, dict] = {
     "signals":   {"cycle": 0, "signals": [], "signal_count": 0, "market_count": 0},
-    "portfolio": {"balance": 0.0, "positions": [], "open_positions": 0, "session_pnl": 0.0},
+    "portfolio": {"balance": 0.0, "positions": [], "closed_positions": [], "open_positions": 0, "session_pnl": 0.0},
     "health":    {"status": "starting"},
 }
 

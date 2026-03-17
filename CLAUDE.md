@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-17):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN. News integration: `NEWS_BOOST` tier. SHORT_TERM labeling with `⚡ SHORT` badge. Scanner keepalive: 100ms inter-page delay (`SCAN_PAGE_DELAY=0.1`) + heartbeat log every 50 pages — prevents Railway TCP idle timeout from killing scan at ~100 pages. Polymarket now has ~385 pages / 38,572 markets / 20,786 liquid. See `AUDIT.md`.
+**Handoff (2026-03-17):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN. News integration: `NEWS_BOOST` tier. SHORT_TERM labeling with `⚡ SHORT` badge. Scanner keepalive: 100ms inter-page delay + heartbeat every 50 pages. Trade history persistence fix: `internal_server.py` fallback now includes `closed_positions: []`; bot logs startup data dir; api.py logs data dir + BOT_INTERNAL_URL at import. Polymarket now ~385 pages / 38k markets. See `AUDIT.md`.
 
 ## Commands
 
@@ -96,7 +96,7 @@ Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Do
 - `news_fetcher.py` — `NewsFetcher` fetches RSS feeds concurrently; `match_news_to_signal(signal, items)` returns top-3 matches; called in `_run_cycle()` before `evaluate_all()`
 - `notifier.py` receives CONFLICT/NEWS_BOOST/HIGH signals, trade events, and cycle summary each cycle; sends Telegram messages if `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` set; no-op otherwise
 - `state_store.py` — SQLite key-value store; writes `signals`, `portfolio`, `health` after each cycle; DB at `/data/bot.db` → `logs/bot.db` fallback
-- `internal_server.py` — `aiohttp.web` server on port 8001; serves 3 endpoints from shared in-memory state dict; started in `bot.run()`
+- `internal_server.py` — `aiohttp.web` server on port 8001; serves 3 endpoints from shared in-memory state dict; started in `bot.run()`; `_FALLBACKS["portfolio"]` includes `closed_positions: []` so the API never receives a response without that key
 - `live_trade.py` — drop-in replacement for `PaperTrader`; gated by `LIVE_TRADE=true`; CLOB execution stubbed pending real credentials
 - `bot.py` owns the scheduler loop and wires everything together; `self.trader` is `LiveTrader` or `PaperTrader` depending on `LIVE_TRADE` env var
 
