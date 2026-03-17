@@ -221,6 +221,15 @@ New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack in
 
 84/84 tests passing.
 
+### Dashboard visual fixes + frontend rebuild (2026-03-16)
+
+- **CoinGecko 429/timeout — ticker shows "—" for BTC/ETH/SOL/XRP/HYPE:** `get_prices()` now validates that at least one crypto price is non-null before overwriting the cache. On CoinGecko failure (prices return None without exception), stale crypto data is preserved and only fresh commodity prices are merged in.
+- **BotPerformance / LiveTrades / Trade History panels missing:** Source `App.jsx` was correct but Railway was serving the old pre-panel `frontend/dist/` bundle. Rebuilt with `npm run build` (38 modules, new hashes `Du6hwJDU.js`/`DAmHTU7E.css`). All 3 new panels now in production bundle.
+- **`frontend/dist/` gitignore exception:** Added `!frontend/dist/` and `!frontend/dist/**` to `.gitignore` so `git add frontend/dist/` works without force-flag after future rebuilds.
+- **Paper trading reset:** Archived 79 prior trades to `logs/paper_trades_archive.jsonl`; cleared `paper_trades.jsonl` and `session.json` for clean $100 restart.
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
 All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.

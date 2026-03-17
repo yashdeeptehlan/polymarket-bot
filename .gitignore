@@ -24,5 +24,7 @@ Thumbs.db
 
 # Distribution
 dist/
+!frontend/dist/
+!frontend/dist/**
 build/
 *.egg-info/

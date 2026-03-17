@@ -381,11 +381,26 @@ async def get_prices():
     try:
         from src.pricer import get_ticker_prices  # lazy import — avoids startup hang
         data = await get_ticker_prices()
-        _prices_cache    = data
-        _prices_cache_at = now
+        # Only cache if CoinGecko returned at least one real crypto price.
+        # A 429 or timeout causes all crypto prices to be None — in that case
+        # keep the stale cache rather than replacing it with empty data.
+        crypto_ok = any(
+            data.get(k, {}).get("price") is not None
+            for k in ("bitcoin", "ethereum", "solana")
+        )
+        if crypto_ok:
+            _prices_cache    = data
+            _prices_cache_at = now
+        elif _prices_cache:
+            # CoinGecko failed; merge fresh commodity prices into the stale cache
+            merged = dict(_prices_cache)
+            for k in ("gold", "silver"):
+                if data.get(k, {}).get("price") is not None:
+                    merged[k] = data[k]
+            return merged
         return data
     except Exception:
-        return _prices_cache  # return stale on error rather than empty
+        return _prices_cache if _prices_cache else {}  # stale on error, never empty
 
 
 @router.get("/health")
