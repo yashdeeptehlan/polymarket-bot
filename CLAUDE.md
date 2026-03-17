@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-16):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN for paper trading. Default trade size $1.0 flat. Two-speed loop: 30-min full scan + 5-min position check. Averaging down gated by `AVERAGING_DOWN=false`. Category detection: CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER. Dashboard: 5 panels, category columns, prices cached (60s TTL, CoinGecko-failure-safe). `get_health()` normalizes bot_internal field names. Scanner tracks `pages_fetched`; `SCAN_TIMEOUT=300` required on Railway to prevent per-page timeout truncating scan at ~10k markets. `frontend/dist/` rebuilt. Paper trading reset. See `.claude/todo.md` and `AUDIT.md`.
+**Handoff (2026-03-17):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 84 tests passing. Health: GREEN. News integration live: `NEWS_BOOST` confidence tier (sort_key=1) between CONFLICT(0) and HIGH(2). `src/news_fetcher.py` fetches 5 RSS feeds, caches 5 min. `Signal` has `news_headline`/`news_age_minutes` fields. NEWS_BOOST fires when match < 15 min old. `feedparser>=6.0.0` in requirements. `frontend/dist/` rebuilt with NEWS_BOOST badge. 84 tests passing. See `AUDIT.md`.
 
 ## Commands
 
@@ -53,9 +53,12 @@ _close_resolved_positions()   ← auto-closes positions at threshold prices + st
     ↓
 MarketScanner.scan()          ← paginates Gamma API, deduplicates, filters
     ↓
-SignalEngine.evaluate_all()   ← filters, enriches with spot prices, ranks, detects category
+NewsFetcher.get_recent_news() ← fetches 5 RSS feeds (cached 5 min); returns items ≤30 min old
     ↓
-PaperTrader.execute()         ← paper trades HIGH only; re-entry guard (>0.03 price move);
+SignalEngine.evaluate_all()   ← filters, enriches with spot prices, ranks, detects category;
+                                  applies NEWS_BOOST for signals with matching news < 15 min old
+    ↓
+PaperTrader.execute()         ← paper trades HIGH + NEWS_BOOST; re-entry guard (>0.03 price move);
                                   averaging-down path if AVERAGING_DOWN=true
 ```
 
@@ -90,7 +93,8 @@ Endpoints: `GET /signals`, `GET /portfolio`, `GET /health`, `GET /prices`. In Do
 - `scanner.py` → produces `list[dict]` with keys: `market_id`, `question`, `yes_price`, `no_price`, `volume`, `liquidity`, `end_date`
 - `signals.py` consumes that list, produces `list[Signal]` dataclasses; `Signal` includes `category` (CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER) from `_detect_category()`
 - `paper_trade.py` consumes `Signal` objects, persists to `logs/paper_trades.jsonl` (JSONL, append-only, `event=open|close`)
-- `notifier.py` receives CONFLICT/HIGH signals, trade events, and cycle summary each cycle; sends Telegram messages if `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` set; no-op otherwise
+- `news_fetcher.py` — `NewsFetcher` fetches RSS feeds concurrently; `match_news_to_signal(signal, items)` returns top-3 matches; called in `_run_cycle()` before `evaluate_all()`
+- `notifier.py` receives CONFLICT/NEWS_BOOST/HIGH signals, trade events, and cycle summary each cycle; sends Telegram messages if `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` set; no-op otherwise
 - `state_store.py` — SQLite key-value store; writes `signals`, `portfolio`, `health` after each cycle; DB at `/data/bot.db` → `logs/bot.db` fallback
 - `internal_server.py` — `aiohttp.web` server on port 8001; serves 3 endpoints from shared in-memory state dict; started in `bot.run()`
 - `live_trade.py` — drop-in replacement for `PaperTrader`; gated by `LIVE_TRADE=true`; CLOB execution stubbed pending real credentials
@@ -115,14 +119,24 @@ Find the service name in Railway dashboard → bot service → Settings → Serv
 
 ### Signal confidence pipeline
 
-`SignalEngine.evaluate_all()` runs in three passes:
+`SignalEngine.evaluate_all()` runs in four passes:
 1. **Filter** — time window (3–30d), liquidity (>$5k), price bounds (0.05–0.95), sports exclusion
 2. **Enrich** — `pricer.fetch_spot_prices()` fetches live spot; `_compute_confidence()` compares spot to question's dollar target → `CONFLICT | HIGH | MEDIUM | LOW`
 3. **EV filter** — NO positions priced ≥0.85 require `HIGH` confidence AND spot >25% from target
+4. **News boost** — `match_news_to_signal(s, news_items)` returns top-3 matches by keyword overlap; if best match age ≤ `NEWS_BOOST_MAX_AGE_MINUTES` (default 15), confidence is elevated to `NEWS_BOOST`
 
-Sort order: `CONFLICT → HIGH → MEDIUM → LOW`, then by edge within tier.
+Sort order: `CONFLICT → NEWS_BOOST → HIGH → MEDIUM → LOW`, then by edge within tier.
 
-`Signal` dataclass includes `end_date: str` (ISO datetime from Gamma API, e.g. `"2026-03-21T00:00:00Z"`) and `category: str` (CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER). Both serialized in signal history, API cache, and paper trade log. `end_date` shown as "Mar 21" in the dashboard.
+`Signal` dataclass includes `end_date: str`, `category: str` (CRYPTO/POLITICS/MACRO/SPORTS/TECH/OTHER), `news_headline: str` (empty if no match), `news_age_minutes: int` (-1 if no match). All serialized in signal history, API cache, and paper trade log.
+
+### News fetcher
+
+`src/news_fetcher.py` — `NewsFetcher` class:
+- Feeds: Reuters Top News, AP News (via rsshub), BBC, CoinTelegraph, Reuters Business
+- `get_recent_news(max_age_minutes=30)` — async; auto-refreshes cache every `NEWS_CACHE_TTL_MINUTES=5` min; returns `list[NewsItem]`
+- `match_news_to_signal(signal, news_items)` — extracts keywords from `signal.question` and feed headlines (4+ char, non-stopword, lowercase); returns top 3 items by overlap score (≥2 matches required)
+- `_extract_keywords(text)` — shared helper used for both indexing and querying
+- `feedparser` is imported lazily inside `_fetch_feed()` — no startup overhead if feeds unreachable
 
 ### Price enrichment details
 
@@ -161,7 +175,7 @@ There is no live trading implementation.
 
 | File | Tests | Covers |
 |------|-------|--------|
-| `tests/test_signals.py` | 53 | PAPER_TRADE flag, (HIGH)/(LOW) parsing, gold false-positives, sports filter, EV filter, sort order |
+| `tests/test_signals.py` | 53 | PAPER_TRADE flag, (HIGH)/(LOW) parsing, gold false-positives, sports filter, EV filter, sort order (NEWS_BOOST=1, HIGH=2, MEDIUM=3, LOW=4) |
 | `tests/test_scanner.py` | 21 | Deduplication, balance restoration from JSONL, session P&L persistence |
 | `tests/test_signals.py` (TestConfidenceSizing) | 10 | Flat/confidence mode sizing, CONFLICT=0, PaperTrader zero-size rejection |
 

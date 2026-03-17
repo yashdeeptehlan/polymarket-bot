@@ -19,5 +19,8 @@ python-telegram-bot>=20.0  # Telegram alerts (optional — no-op if TELEGRAM_BOT
 # Live trading (optional — only needed when LIVE_TRADE=true)
 py-clob-client>=0.17.0     # Polymarket CLOB order placement
 
+# News / RSS
+feedparser>=6.0.0          # RSS/Atom feed parsing for news_fetcher.py
+
 # Testing
 pytest>=9.0.0

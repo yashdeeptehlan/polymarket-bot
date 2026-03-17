@@ -95,12 +95,12 @@ async def _send(text: str) -> None:
 
 async def send_signal_alert(signal: Signal) -> None:
     """
-    Send a Telegram alert for CONFLICT and HIGH confidence signals.
+    Send a Telegram alert for CONFLICT, NEWS_BOOST, and HIGH confidence signals.
     MEDIUM/LOW are intentionally skipped to reduce noise.
     """
     from src.signals import Confidence
 
-    if signal.confidence not in (Confidence.CONFLICT, Confidence.HIGH):
+    if signal.confidence not in (Confidence.CONFLICT, Confidence.NEWS_BOOST, Confidence.HIGH):
         return
 
     pvt_line = (
@@ -116,6 +116,19 @@ async def send_signal_alert(signal: Signal) -> None:
             f"{signal.question}\n"
             f"Side: BUY {signal.signal_type.value} @ <code>{signal.market_price:.3f}</code>\n"
             f"Spot vs Target: <b>{pvt_line}</b>\n"
+            f"Edge: <code>{signal.edge:+.4f}</code>\n"
+            f"🔗 <a href=\"{poly_link}\">{poly_link}</a>"
+        )
+    elif signal.confidence == Confidence.NEWS_BOOST:
+        news_line = (
+            f"Recent news: {signal.news_headline} ({signal.news_age_minutes}m ago)\n"
+            if signal.news_headline else ""
+        )
+        text = (
+            f"📰 <b>NEWS-BOOSTED SIGNAL</b>\n"
+            f"{signal.question}\n"
+            f"Side: BUY {signal.signal_type.value} @ <code>{signal.market_price:.3f}</code>\n"
+            f"{news_line}"
             f"Edge: <code>{signal.edge:+.4f}</code>\n"
             f"🔗 <a href=\"{poly_link}\">{poly_link}</a>"
         )
@@ -164,19 +177,23 @@ async def send_cycle_summary(
     high_count: int,
     conflict_count: int,
     session_pnl: float,
+    news_boost_count: int = 0,
 ) -> None:
     """
     Send a cycle digest. Only fires when:
       - conflict_count > 0  (always want to know about conflicts), or
+      - news_boost_count > 0 (news-boosted signals are noteworthy), or
       - cycle % 10 == 0     (periodic heartbeat every 10 cycles)
     """
-    if conflict_count == 0 and cycle % 10 != 0:
+    if conflict_count == 0 and news_boost_count == 0 and cycle % 10 != 0:
         return
 
-    pnl_tag = "🟢" if session_pnl >= 0 else "🔴"
+    pnl_tag     = "🟢" if session_pnl >= 0 else "🔴"
+    news_line   = f" | 📰 NEWS-BOOST: <b>{news_boost_count}</b>" if news_boost_count else ""
     text = (
         f"📊 <b>Cycle {cycle}</b> | {market_count:,} markets\n"
-        f"Signals: <b>{signal_count}</b> | HIGH: <b>{high_count}</b> | CONFLICT: <b>{conflict_count}</b>\n"
+        f"Signals: <b>{signal_count}</b> | HIGH: <b>{high_count}</b>"
+        f"{news_line} | CONFLICT: <b>{conflict_count}</b>\n"
         f"{pnl_tag} Session P&amp;L: <b>${session_pnl:+.2f}</b>"
     )
 

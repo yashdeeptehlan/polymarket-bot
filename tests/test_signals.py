@@ -71,6 +71,7 @@ class TestPaperTradeFlag:
         with (
             patch("src.bot.MarketScanner"),
             patch("src.bot.SignalEngine"),
+            patch("src.bot.NewsFetcher"),
             patch("src.bot.PaperTrader"),
             patch.dict(os.environ, {"PAPER_TRADE": paper_trade_value}),
         ):
@@ -94,6 +95,7 @@ class TestPaperTradeFlag:
         with (
             patch("src.bot.MarketScanner"),
             patch("src.bot.SignalEngine"),
+            patch("src.bot.NewsFetcher"),
             patch("src.bot.PaperTrader"),
             patch.dict(os.environ, {}, clear=False),
         ):
@@ -416,9 +418,10 @@ class TestSortOrder:
 
     def test_confidence_sort_keys(self):
         assert Confidence.CONFLICT.sort_key == 0
-        assert Confidence.HIGH.sort_key == 1
-        assert Confidence.MEDIUM.sort_key == 2
-        assert Confidence.LOW.sort_key == 3
+        assert Confidence.NEWS_BOOST.sort_key == 1
+        assert Confidence.HIGH.sort_key == 2
+        assert Confidence.MEDIUM.sort_key == 3
+        assert Confidence.LOW.sort_key == 4
 
     def test_all_same_tier_sorted_by_edge(self):
         signals = [

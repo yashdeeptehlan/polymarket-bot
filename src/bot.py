@@ -37,6 +37,7 @@ from loguru import logger
 
 from .internal_server import InternalServer
 from .live_trade import LiveTrader
+from .news_fetcher import NewsFetcher
 from .notifier import send_cycle_summary, send_signal_alert, send_stop_loss_alert, send_trade_alert
 from .paper_trade import PaperTrader
 from .paths import get_data_dir
@@ -134,6 +135,7 @@ class Bot:
         self._averaging_down_enabled   = os.getenv("AVERAGING_DOWN", "false").lower() == "true"
         self.scanner         = MarketScanner()
         self.signal_engine   = SignalEngine()
+        self.news_fetcher    = NewsFetcher()
         # Select trader: live (gated by LIVE_TRADE=true) or paper (default)
         self.trader: PaperTrader | LiveTrader = (
             LiveTrader() if self._live_mode else PaperTrader()
@@ -306,6 +308,8 @@ class Bot:
                     "price_vs_target":   s.price_vs_target,
                     "end_date":          s.end_date,
                     "category":          s.category,
+                    "news_headline":     s.news_headline,
+                    "news_age_minutes":  s.news_age_minutes,
                 }
                 for s in signals
             ],
@@ -405,24 +409,35 @@ class Bot:
         # 2. Scan markets
         markets = await self.scanner.scan()
 
-        # 3. Evaluate signals
-        signals = await self.signal_engine.evaluate_all(markets, fetch_prices=True)
+        # 3. Fetch recent news (cached; no-op on network failure)
+        try:
+            news_items = await self.news_fetcher.get_recent_news(max_age_minutes=30)
+        except Exception as exc:
+            logger.warning(f"[Bot] News fetch failed: {exc}")
+            news_items = []
 
-        # 4. Counters for summary line
-        n_high     = sum(1 for s in signals if s.confidence == Confidence.HIGH)
-        n_conflict = sum(1 for s in signals if s.confidence == Confidence.CONFLICT)
+        # 4. Evaluate signals (pass news for optional NEWS_BOOST)
+        signals = await self.signal_engine.evaluate_all(
+            markets, fetch_prices=True, news_items=news_items
+        )
+
+        # 5. Counters for summary line
+        n_high       = sum(1 for s in signals if s.confidence == Confidence.HIGH)
+        n_news_boost = sum(1 for s in signals if s.confidence == Confidence.NEWS_BOOST)
+        n_conflict   = sum(1 for s in signals if s.confidence == Confidence.CONFLICT)
         logger.info(
             f"[Bot] Full scan complete: "
             f"{self.scanner.pages_fetched} pages, "
             f"{len(markets):,} markets, "
             f"{len(signals)} signals "
-            f"({n_high} HIGH, {n_conflict} CONFLICT)"
+            f"({n_high} HIGH, {n_news_boost} NEWS-BOOSTED, {n_conflict} CONFLICT)"
         )
 
-        # 5. Persist signal history
+        # 6. Persist signal history
         await _append_signal_history(self._cycle, ts, signals, len(markets))
 
-        # 6. Trade — HIGH confidence only, no per-cycle cap, re-entry and averaging-down guards
+        # 7. Trade — HIGH and NEWS_BOOST confidence; no per-cycle cap;
+        #    re-entry and averaging-down guards apply to both tiers.
         #    Uses self.trader (PaperTrader or LiveTrader depending on LIVE_TRADE flag)
         placed = 0
         trading_active = (self._paper_mode or self._live_mode) and not self.trader.halted
@@ -430,7 +445,7 @@ class Bot:
             for sig in signals:
                 if self.trader.halted:
                     break
-                if sig.confidence != Confidence.HIGH:
+                if sig.confidence not in (Confidence.HIGH, Confidence.NEWS_BOOST):
                     continue
                 if sig.market_id in self.trader.positions:
                     # Position already open: allow only if averaging down is enabled
@@ -455,7 +470,7 @@ class Bot:
                         size=sig.recommended_size,
                     )
 
-        # 7. Console summary line
+        # 8. Console summary line
         if self._live_mode:
             mode_note = f" | {placed} live orders"
         elif self._paper_mode:
@@ -464,17 +479,19 @@ class Bot:
             mode_note = " | observe only"
         if auto_closed:
             mode_note += f" | {auto_closed} auto-closed"
+        news_note = f" | {n_news_boost} NEWS-BOOSTED" if n_news_boost else ""
         print(
             f"\n  Cycle {self._cycle:>3} "
             f"| {len(markets):>6,} markets "
             f"| {len(signals):>3} signals "
-            f"| {n_high} HIGH "
-            f"| {n_conflict} CONFLICT"
+            f"| {n_high} HIGH"
+            f"{news_note}"
+            f" | {n_conflict} CONFLICT"
             f"{mode_note}"
             f"  [{cycle_start.strftime('%H:%M UTC')}]"
         )
 
-        # 8. Show CONFLICT signals prominently; send Telegram alert per CONFLICT/HIGH
+        # 9. Show CONFLICT signals prominently; send Telegram alert per CONFLICT/NEWS_BOOST/HIGH
         conflicts = [s for s in signals if s.confidence == Confidence.CONFLICT]
         if conflicts:
             print(f"\n  ◀ {len(conflicts)} CONFLICT signal(s) this cycle:")
@@ -492,7 +509,7 @@ class Bot:
                 )
                 await send_signal_alert(s)  # no-op for MEDIUM/LOW
 
-        # 9. Telegram cycle summary (only on conflict or every 10th cycle)
+        # 10. Telegram cycle summary (conflict, news-boost, or every 10th cycle)
         session_pnl = self.trader.session_pnl if hasattr(self.trader, "session_pnl") else 0.0
         await send_cycle_summary(
             cycle=self._cycle,
@@ -501,6 +518,7 @@ class Bot:
             high_count=n_high,
             conflict_count=n_conflict,
             session_pnl=session_pnl,
+            news_boost_count=n_news_boost,
         )
         print()
 

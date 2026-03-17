@@ -244,9 +244,51 @@ New `src/notifier.py`: `async notify_conflicts(signals, cycle)` posts a Slack in
 
 84/84 tests passing.
 
+### News integration (2026-03-17)
+
+New feature: market signals with matching recent news get elevated to a **NEWS_BOOST** confidence tier.
+
+**`src/news_fetcher.py` (new):**
+- `NewsFetcher` class: fetches 5 free RSS feeds concurrently (Reuters Top News, AP News via rsshub, BBC, CoinTelegraph, Reuters Business) with `aiohttp`; parses with `feedparser`; caches in memory (refresh every `NEWS_CACHE_TTL_MINUTES=5` min)
+- `get_recent_news(max_age_minutes=30)` → list of `NewsItem` (headline, summary, published_at, source, url, keywords)
+- `match_news_to_signal(signal, news_items)` → top 3 matches by keyword-overlap score (≥2 overlapping 4+ char non-stopword tokens between question and headline+summary)
+- `_extract_keywords()` shared by both feed parsing and question matching
+- `feedparser>=6.0.0` added to `requirements.txt` and installed in venv
+
+**`src/signals.py`:**
+- New `Confidence.NEWS_BOOST` tier: sort_key=1, between CONFLICT(0) and HIGH(2)
+- `Signal` gains `news_headline: str = ""` and `news_age_minutes: int = -1` fields
+- `evaluate_all()` accepts `news_items: list | None = None`; after EV filter, signals with confidence HIGH/MEDIUM/LOW are upgraded to NEWS_BOOST if their best news match is ≤ `NEWS_BOOST_MAX_AGE_MINUTES=15` minutes old
+- `_size_for_confidence()` handles NEWS_BOOST → uses `_size_high`
+
+**`src/notifier.py`:**
+- `send_signal_alert()` now fires for CONFLICT, NEWS_BOOST, and HIGH
+- NEWS_BOOST format: `📰 NEWS-BOOSTED SIGNAL` with `Recent news: {headline} ({age}m ago)` line
+- `send_cycle_summary()` gains `news_boost_count: int = 0`; fires when news_boost_count > 0 or conflict > 0 or every 10th cycle; includes `📰 NEWS-BOOST: N` in digest
+
+**`src/bot.py`:**
+- `NewsFetcher` imported and instantiated in `Bot.__init__` as `self.news_fetcher`
+- `_run_cycle()` fetches `news_items = await self.news_fetcher.get_recent_news(max_age_minutes=30)` before `evaluate_all()`
+- Cycle print line: `| 2 NEWS-BOOSTED |` column (omitted when 0)
+- Trading loop: NEWS_BOOST signals traded alongside HIGH
+- `_snapshot_signals()` includes `news_headline` and `news_age_minutes`
+
+**`src/api.py`:**
+- `_run_scan()` serializes `news_headline` and `news_age_minutes` per signal
+
+**Frontend:**
+- `SignalsTable.jsx`: TIER dict updated (`NEWS_BOOST: 1, HIGH: 2, MEDIUM: 3, LOW: 4`); confidence badge shows `📰 NEWS` with tooltip showing full headline and age
+- `App.css`: `conf-NEWS_BOOST` row accent (amber), `badge-NEWS_BOOST` with pulsing amber glow animation (`newsboost-pulse`)
+- `frontend/dist/` rebuilt (new hashes `mEh5WyD8.css` / `DZNMAduH.js`)
+
+**Tests:**
+- `test_confidence_sort_keys` updated: NEWS_BOOST=1, HIGH=2, MEDIUM=3, LOW=4
+- `_make_bot()` and `test_default_is_paper_mode` patched with `src.bot.NewsFetcher`
+- **84/84 tests passing**
+
 ### Health: 🟢 GREEN (paper trading)
 
-All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
+All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. News integration active: `NEWS_BOOST` tier elevates signals with matching recent RSS news. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
 
 ---
 

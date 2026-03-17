@@ -15,7 +15,8 @@ An async Python bot for scanning, analyzing, and (paper) trading prediction mark
 │   ├── correlator.py    # Detects monotonicity violations across related markets
 │   ├── resolver.py      # Finds stale markets (expired but still trading)
 │   ├── backcheck.py     # Portfolio review tool: P&L by position
-│   └── api.py           # Read-only FastAPI dashboard backend
+│   ├── api.py           # Read-only FastAPI dashboard backend
+│   └── news_fetcher.py  # RSS feed fetcher + NEWS_BOOST signal matching
 ├── frontend/            # React + Vite dashboard (signals, portfolio, status)
 ├── logs/
 │   ├── bot.log              # Rotated runtime log
@@ -47,22 +48,30 @@ Each cycle runs in this order:
    └─ Paginate Gamma API with per-page retry (3 attempts, exponential backoff)
    └─ Deduplicate by market_id
 
-3. SignalEngine.evaluate_all()
+3. NewsFetcher.get_recent_news()
+   └─ Fetch 5 RSS feeds concurrently (Reuters, AP, BBC, CoinTelegraph, Reuters Business)
+   └─ Cache 5 minutes; return items published within the last 30 minutes
+
+4. SignalEngine.evaluate_all()
    └─ Filter: time window (3–30d), liquidity (>$5k), price bounds (0.05–0.95), no sports
    └─ Enrich: fetch live spot prices, compute confidence (CONFLICT/HIGH/MEDIUM/LOW)
-   └─ Sort: CONFLICT → HIGH → MEDIUM → LOW, then by edge
+   └─ News boost: HIGH/MEDIUM/LOW signals with matching news < 15 min old → NEWS_BOOST
+   └─ Sort: CONFLICT → NEWS_BOOST → HIGH → MEDIUM → LOW, then by edge
 
-4. PaperTrader.execute() — HIGH confidence only; re-entry guard; averaging-down if AVERAGING_DOWN=true
+5. PaperTrader.execute() — HIGH and NEWS_BOOST confidence; re-entry guard; averaging-down if AVERAGING_DOWN=true
 ```
 
 ## Confidence Tiers
 
-| Tier | Meaning |
-|------|---------|
-| `CONFLICT` | Signal contradicts where spot price currently sits — potential mispricing |
-| `HIGH` | Signal confirmed, spot > 15% away from target |
-| `MEDIUM` | Signal confirmed, spot 5–15% from target |
-| `LOW` | Signal confirmed but target very close to spot (< 5%) |
+| Tier | Sort | Meaning |
+|------|------|---------|
+| `CONFLICT` | 0 | Signal contradicts where spot price currently sits — potential mispricing |
+| `NEWS_BOOST` | 1 | Price-confirmed signal + matching RSS news < 15 min old |
+| `HIGH` | 2 | Signal confirmed, spot > 15% away from target |
+| `MEDIUM` | 3 | Signal confirmed, spot 5–15% from target |
+| `LOW` | 4 | Signal confirmed but target very close to spot (< 5%) |
+
+CONFLICT and NEWS_BOOST are never traded as paper positions (CONFLICT size = 0; NEWS_BOOST follows HIGH sizing). Both trigger Telegram alerts.
 
 ## Signal Direction Detection
 
@@ -128,7 +137,7 @@ Open [http://localhost:3000](http://localhost:3000). The frontend proxies `/api`
 - **Panel 2 — Live Trades** — open positions with Category/Confidence/Entry/Current/P&L/Edge/End Date/Status (▲ WIN / ▼ LOSS / ● OPEN). Row coloring for wins/losses. Hidden when no positions.
 - **Panel 3 — Signals this cycle** — pending signals (excludes any already in an open position). Category column. CONFLICT badge pulses. ENDS column.
 - **Panel 4 — Trade History** — collapsible list of closed trades. Category, ROI%, Duration columns. Win/Loss counts in header. Reason badges: RESOLVED / STOP LOSS / EXPIRED. Hidden when empty.
-- **Telegram alerts** — CONFLICT and HIGH signals trigger instant Telegram messages. Trade placement and 10-cycle heartbeat summaries also sent. Set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in `.env` to enable.
+- **Telegram alerts** — CONFLICT, NEWS_BOOST, and HIGH signals trigger instant Telegram messages. NEWS_BOOST alerts include the matching headline and age. Trade placement and cycle summaries (conflict/news-boost cycles + every 10th) also sent. Set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in `.env` to enable.
 - **Portfolio P&L** — positions table shows live `Current Price` and `P&L` columns (from latest signal snapshot); stat cards include sparkline indicators.
 - **Status bar** — glowing green dot when bot is running.
 - **Mobile responsive** — ticker bar wraps to 2 rows, stat cards stack to 2-column grid, tables scroll horizontally at ≤768px.
@@ -165,6 +174,10 @@ All settings via `.env` (read after startup — overrides apply correctly):
 | `POSITION_CHECK_INTERVAL_MINUTES` | `5` | Lightweight position-only check interval (no signal scan) |
 | `AVERAGING_DOWN` | `false` | Enable second-entry averaging down for open positions |
 | `AVERAGING_DOWN_MAX_TOTAL` | `10.0` | Max total USDC per market across all entries |
+| `NEWS_CACHE_TTL_MINUTES` | `5` | How often to refresh the news cache |
+| `NEWS_BOOST_MAX_AGE_MINUTES` | `15` | News must be this fresh to trigger NEWS_BOOST |
+| `NEWS_MAX_AGE_MINUTES` | `120` | Oldest news item age used for matching at all |
+| `NEWS_FETCH_TIMEOUT` | `10` | Per-feed HTTP timeout in seconds |
 | `DISABLE_YAHOO_COMMODITIES` | — | Set to `true` to skip gold/silver prices (Yahoo API can fail outside market hours) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 

@@ -59,14 +59,15 @@ class SignalType(str, Enum):
 
 
 class Confidence(str, Enum):
-    CONFLICT = "CONFLICT"  # signal direction contradicts live price — investigate
-    HIGH     = "HIGH"      # confirmed, spot far from target (>15%)
-    MEDIUM   = "MEDIUM"    # confirmed, moderate distance (5–15%)
-    LOW      = "LOW"       # confirmed, but very close to target (<5%)
+    CONFLICT   = "CONFLICT"    # signal direction contradicts live price — investigate
+    NEWS_BOOST = "NEWS_BOOST"  # price-confirmed + matching news < NEWS_BOOST_MAX_AGE_MINUTES old
+    HIGH       = "HIGH"        # confirmed, spot far from target (>15%)
+    MEDIUM     = "MEDIUM"      # confirmed, moderate distance (5–15%)
+    LOW        = "LOW"         # confirmed, but very close to target (<5%)
 
     @property
     def sort_key(self) -> int:
-        return {"CONFLICT": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}[self.value]
+        return {"CONFLICT": 0, "NEWS_BOOST": 1, "HIGH": 2, "MEDIUM": 3, "LOW": 4}[self.value]
 
 
 @dataclass
@@ -85,6 +86,8 @@ class Signal:
     price_vs_target:  Optional[float] = field(default=None)  # (spot-target)/target
     end_date:         str            = field(default="")      # ISO datetime from Gamma API
     category:         str            = field(default="OTHER") # CRYPTO|POLITICS|MACRO|SPORTS|TECH|OTHER
+    news_headline:    str            = field(default="")      # top matching news headline (if any)
+    news_age_minutes: int            = field(default=-1)      # minutes since news published (-1 = none)
 
     def pretty(self) -> str:
         bar = "█" * int(self.market_price * 20)
@@ -233,6 +236,8 @@ class SignalEngine:
             return self.recommended_size
         if confidence == Confidence.CONFLICT:
             return self._size_conflict
+        if confidence == Confidence.NEWS_BOOST:
+            return self._size_high  # news-boosted trades get same sizing as HIGH
         if confidence == Confidence.HIGH:
             return self._size_high
         if confidence == Confidence.MEDIUM:
@@ -514,11 +519,18 @@ class SignalEngine:
         )
 
     async def evaluate_all(
-        self, markets: list[dict], fetch_prices: bool = True
+        self,
+        markets: list[dict],
+        fetch_prices: bool = True,
+        news_items: list | None = None,
     ) -> list[Signal]:
         """
-        Evaluate all markets, enrich with live spot prices, sort by
-        confidence tier then edge. Returns top _TOP_N signals.
+        Evaluate all markets, enrich with live spot prices, optionally apply
+        news boost, sort by confidence tier then edge. Returns top _TOP_N signals.
+
+        news_items: list[NewsItem] from NewsFetcher.get_recent_news().
+          When provided, any signal whose question matches a news item published
+          within NEWS_BOOST_MAX_AGE_MINUTES (default 15) is upgraded to NEWS_BOOST.
         """
         signals: list[Signal] = []
         for market in markets:
@@ -563,16 +575,31 @@ class SignalEngine:
         top = [s for s in top if self._passes_ev_filter(s)]
         ev_dropped = pre_ev - len(top)
 
-        # Re-sort: CONFLICT first, then HIGH, MEDIUM, LOW; edge within tier
+        # News boost: elevate HIGH/MEDIUM/LOW → NEWS_BOOST when a matching
+        # news item is < NEWS_BOOST_MAX_AGE_MINUTES old.
+        _boost_max_age = int(os.getenv("NEWS_BOOST_MAX_AGE_MINUTES", "15"))
+        if news_items:
+            from .news_fetcher import match_news_to_signal
+            for s in top:
+                if s.confidence in (Confidence.HIGH, Confidence.MEDIUM, Confidence.LOW):
+                    matches = match_news_to_signal(s, news_items)
+                    if matches and matches[0].age_minutes() <= _boost_max_age:
+                        best = matches[0]
+                        s.confidence      = Confidence.NEWS_BOOST
+                        s.news_headline   = best.headline
+                        s.news_age_minutes = best.age_minutes()
+
+        # Re-sort: CONFLICT first, then NEWS_BOOST, HIGH, MEDIUM, LOW; edge within tier
         top.sort(key=lambda s: (s.confidence.sort_key, -s.edge))
         top = top[:self.top_n]
 
-        conflict_n = sum(1 for s in top if s.confidence == Confidence.CONFLICT)
-        high_n     = sum(1 for s in top if s.confidence == Confidence.HIGH)
+        conflict_n    = sum(1 for s in top if s.confidence == Confidence.CONFLICT)
+        news_boost_n  = sum(1 for s in top if s.confidence == Confidence.NEWS_BOOST)
+        high_n        = sum(1 for s in top if s.confidence == Confidence.HIGH)
         logger.info(
             f"SignalEngine: {len(markets)} markets → {len(signals)} signals "
             f"→ pool {self.pool_size} → EV dropped {ev_dropped} → returning {len(top)}"
-            f" | CONFLICT={conflict_n} HIGH={high_n}"
+            f" | CONFLICT={conflict_n} NEWS_BOOST={news_boost_n} HIGH={high_n}"
         )
         return top
 

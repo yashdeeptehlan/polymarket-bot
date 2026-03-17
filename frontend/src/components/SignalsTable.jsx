@@ -16,7 +16,7 @@ export default function SignalsTable({ signals, loading, positions }) {
 
   const openIds = new Set((positions ?? []).map(p => p.market_id).filter(Boolean))
 
-  const TIER = { CONFLICT: 0, HIGH: 1, MEDIUM: 2, LOW: 3 }
+  const TIER = { CONFLICT: 0, NEWS_BOOST: 1, HIGH: 2, MEDIUM: 3, LOW: 4 }
   const pending = [...signals]
     .filter(s => !openIds.has(s.market_id))
     .sort((a, b) => {
@@ -55,7 +55,12 @@ export default function SignalsTable({ signals, loading, positions }) {
             return (
               <tr key={s.market_id ?? i} className={`conf-${s.confidence}`}>
                 <td>
-                  <span className={`badge badge-${s.confidence}`}>{s.confidence}</span>
+                  <span
+                    className={`badge badge-${s.confidence}`}
+                    title={s.news_headline ? `📰 ${s.news_headline} (${s.news_age_minutes}m ago)` : undefined}
+                  >
+                    {s.confidence === 'NEWS_BOOST' ? '📰 NEWS' : s.confidence}
+                  </span>
                 </td>
                 <td>
                   <span className={`side-badge side-${s.signal_type}`}>{s.signal_type}</span>

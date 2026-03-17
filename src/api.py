@@ -131,8 +131,10 @@ async def _run_scan() -> None:
                 "confidence":       s.confidence.value,
                 "confidence_reason": s.confidence_reason,
                 "price_vs_target":  s.price_vs_target,
-                "end_date":         s.end_date,
-                "category":         s.category,
+                "end_date":          s.end_date,
+                "category":          s.category,
+                "news_headline":     s.news_headline,
+                "news_age_minutes":  s.news_age_minutes,
             }
             for s in signals
         ]
