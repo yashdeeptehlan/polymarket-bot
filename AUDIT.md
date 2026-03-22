@@ -347,9 +347,24 @@ Markets resolving within 7 days are now labeled and prioritized separately.
 
 84/84 tests passing.
 
+### Startup portfolio fix + trade cap removal (2026-03-21)
+
+**Fix: closed trade history lost on restart (`paper_trade.py`, `bot.py`):**
+
+Root cause: `PaperTrader._load_positions()` replayed the JSONL to restore `positions` (open) and `balance`, but never populated `self.closed_trades`. So `_snapshot_portfolio()` always returned `closed_positions: []` on startup.
+
+- `paper_trade.py` `_load_positions()`: on each `event=close` record, now constructs a `ClosedTrade` and appends to `self.closed_trades`. Fields read from the close record, falling back to the matching open record for anything missing.
+- `bot.py` `__init__()`: after trader init, calls `_snapshot_portfolio()` and writes directly to `_internal_state["portfolio"]` — before the internal server starts. SQLite still used for `signals`/`health`; portfolio is always built from live trader state. Startup log: `[Bot] Startup portfolio: N open, M closed trades loaded from JSONL`.
+
+**Removed: re-entry guard (`bot.py`):**
+
+`can_reenter()` check removed from the trade loop. Bot now takes every HIGH and NEWS_BOOST signal with only two guards: duplicate (market_id already open) and daily-loss halt.
+
+84/84 tests passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
-All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. News integration active: `NEWS_BOOST` tier elevates signals with matching recent RSS news. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). Trade history persists via bot_internal path. 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
+All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. News integration active: `NEWS_BOOST` tier elevates signals with matching recent RSS news. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). Closed trade history now replayed from JSONL on startup. 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
 
 ---
 

@@ -149,10 +149,25 @@ class PaperTrader:
                         opened[mid] = record
                         self._entry_counts[mid] = 1
                 elif ev == "close":
-                    opened.pop(mid, None)
+                    prev_open = opened.pop(mid, None)
                     self._entry_counts.pop(mid, None)
                     # Return stake + realized P&L
                     running_balance += record["size_usdc"] + record["pnl"]
+                    # Reconstruct ClosedTrade so closed_trades is populated on startup
+                    self.closed_trades.append(ClosedTrade(
+                        market_id=mid,
+                        question=record.get("question", prev_open.get("question", "") if prev_open else ""),
+                        signal_type=record.get("signal_type", prev_open.get("signal_type", "") if prev_open else ""),
+                        entry_price=record.get("entry_price", prev_open.get("entry_price", 0.0) if prev_open else 0.0),
+                        exit_price=record.get("exit_price", 0.0),
+                        size_usdc=record.get("size_usdc", 0.0),
+                        shares=record.get("shares", prev_open.get("shares", 0.0) if prev_open else 0.0),
+                        pnl=record.get("pnl", 0.0),
+                        opened_at=record.get("opened_at", prev_open.get("opened_at", "") if prev_open else ""),
+                        closed_at=record.get("closed_at", ""),
+                        reason=record.get("reason", "RESOLVED"),
+                        category=record.get("category", prev_open.get("category", "") if prev_open else ""),
+                    ))
 
         self.balance = running_balance
 

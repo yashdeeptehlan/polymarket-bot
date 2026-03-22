@@ -151,13 +151,23 @@ class Bot:
         self._store  = StateStore()
         self._server = InternalServer(self._internal_state)
 
-        # Pre-populate from SQLite so first request before cycle 1 isn't empty
+        # Pre-populate signals/health from SQLite (last cycle's data)
         data_dir = get_data_dir()
         logger.info(f"[Bot] Data directory: {data_dir}")
-        for key in ("signals", "portfolio", "health"):
+        for key in ("signals", "health"):
             saved = self._store.get(key)
             if saved:
                 self._internal_state[key] = saved
+
+        # Portfolio: always build from the trader's freshly-replayed JSONL state
+        # (not SQLite, which only holds the last cycle's snapshot and loses closed
+        # trades that happened before the most recent cycle write).
+        port_snap = self._snapshot_portfolio()
+        self._internal_state["portfolio"] = port_snap
+        logger.info(
+            f"[Bot] Startup portfolio: {len(self.trader.positions)} open, "
+            f"{len(self.trader.closed_trades)} closed trades loaded from JSONL"
+        )
 
     # ------------------------------------------------------------------
     # Auto-close resolved positions
@@ -442,8 +452,8 @@ class Bot:
         # 6. Persist signal history
         await _append_signal_history(self._cycle, ts, signals, len(markets))
 
-        # 7. Trade — HIGH and NEWS_BOOST confidence; no per-cycle cap;
-        #    re-entry and averaging-down guards apply to both tiers.
+        # 7. Trade — HIGH and NEWS_BOOST confidence; no per-cycle cap.
+        #    Guards: daily-loss halt + duplicate guard (same market_id already open).
         #    Uses self.trader (PaperTrader or LiveTrader depending on LIVE_TRADE flag)
         placed = 0
         trading_active = (self._paper_mode or self._live_mode) and not self.trader.halted
@@ -459,14 +469,6 @@ class Bot:
                         logger.debug(f"[Bot] Skipping {sig.market_id} — position already open")
                         continue
                     # Fall through — execute() validates averaging-down conditions
-                else:
-                    # No open position: check price-movement re-entry guard
-                    if not self.trader.can_reenter(sig.market_id, sig.market_price):
-                        logger.debug(
-                            f"[Bot] Skipping {sig.market_id} — "
-                            "price not moved >0.03 from last entry"
-                        )
-                        continue
                 if await self.trader.execute(sig):
                     placed += 1
                     await send_trade_alert(
