@@ -365,6 +365,40 @@ class TestEVFilter:
 
 
 # ===========================================================================
+# Entry ceiling filter
+# ===========================================================================
+
+class TestEntryCeiling:
+    """
+    _check_entry_ceiling() rejects YES entries above MAX_ENTRY_YES (default 0.90)
+    and NO entries where yes_price < (1 - MAX_ENTRY_YES) = 0.10.
+    """
+
+    def _engine(self):
+        with patch.dict(os.environ, {"MAX_ENTRY_YES": "0.90"}):
+            return SignalEngine()
+
+    def test_yes_above_ceiling_rejected(self):
+        eng = self._engine()
+        result = eng._check_entry_ceiling(0.92, "YES")
+        assert result is not None
+        assert "too rich for YES" in result
+
+    def test_no_below_floor_rejected(self):
+        # yes_price=0.08 means no_price=0.92; NO entry at yes_price < 0.10 blocked
+        eng = self._engine()
+        result = eng._check_entry_ceiling(0.08, "NO")
+        assert result is not None
+        assert "too low for NO" in result
+
+    def test_yes_at_ceiling_boundary_accepted(self):
+        # yes_price exactly 0.90 — should pass (strictly greater than is rejected)
+        eng = self._engine()
+        result = eng._check_entry_ceiling(0.90, "YES")
+        assert result is None
+
+
+# ===========================================================================
 # #9  Sort order: CONFLICT → HIGH → MEDIUM → LOW, edge desc within tier
 # ===========================================================================
 

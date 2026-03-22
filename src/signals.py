@@ -128,6 +128,8 @@ _HIGH_THRESHOLD    = 0.15   # spot >15% from target → HIGH
 _LOW_THRESHOLD     = 0.05   # spot <5% from target  → LOW
 _SHORT_TERM_MAX_DAYS = 7    # markets resolving within this many days are SHORT_TERM
 
+_MAX_ENTRY_YES = float(os.getenv("MAX_ENTRY_YES", "0.90"))
+
 # Minimum EV filter for high-priced NO positions
 # A NO at 0.95 only pays 5.3% if correct — not worth it without strong conviction.
 # Require HIGH confidence AND spot >25% away from target to pass.
@@ -286,6 +288,16 @@ class SignalEngine:
             return "missing yes_price"
         if yes_price < _PRICE_MIN or yes_price > _PRICE_MAX:
             return f"yes_price {yes_price:.3f} outside ({_PRICE_MIN}, {_PRICE_MAX})"
+        return None
+
+    def _check_entry_ceiling(self, yes_price: float, signal_type: str) -> str | None:
+        """Reject entries where there is too little upside headroom.
+        YES entries above _MAX_ENTRY_YES or NO entries where yes_price < (1 - _MAX_ENTRY_YES)
+        are blocked — the max gain is too small relative to stop-loss risk."""
+        if signal_type == "YES" and yes_price > _MAX_ENTRY_YES:
+            return f"yes_price {yes_price:.3f} too rich for YES (max {_MAX_ENTRY_YES})"
+        if signal_type == "NO" and yes_price < round(1.0 - _MAX_ENTRY_YES, 6):
+            return f"yes_price {yes_price:.3f} too low for NO (min {round(1.0 - _MAX_ENTRY_YES, 6)})"
         return None
 
     @staticmethod
@@ -515,6 +527,12 @@ class SignalEngine:
             return None
 
         signal_type, market_price, edge, reason = result
+
+        ceiling = self._check_entry_ceiling(yes_price, signal_type.value)
+        if ceiling:
+            logger.debug(f"[{market.get('market_id')}] skip — {ceiling}")
+            return None
+
         question = market.get("question", "")
         return Signal(
             market_id=str(market["market_id"]),

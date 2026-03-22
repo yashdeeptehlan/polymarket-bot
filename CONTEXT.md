@@ -24,7 +24,7 @@ data to validate the signal engine before risking real money.
 - **Win/loss/rate:** 71.1% (32W / 13L)
 - **Dashboard:** https://robust-hope-production-9dbe.up.railway.app
 - **GitHub:** https://github.com/yashdeeptehlan/polymarket-bot
-- **Test suite:** 84/84 passing
+- **Test suite:** 87/87 passing
 
 ---
 
@@ -74,6 +74,8 @@ Every 5 min (position check):
 
 | Decision | Reason |
 |----------|--------|
+| `MAX_ENTRY_YES=0.90` entry ceiling | YES >0.90 and NO where yes_price <0.10 have too little upside headroom relative to stop-loss risk — max gain ~10% vs stop at 5% |
+| `STOP_LOSS_THRESHOLD=0.05` | Tightened from 10% default; limits downside on individual trades |
 | $1/trade flat sizing | Data collection phase — want volume of trades, not optimal sizing |
 | No re-entry guard | Removed 2026-03-21; was blocking valid repeated signals |
 | No per-cycle trade cap | Removed; bot takes every HIGH/NEWS_BOOST signal it finds |

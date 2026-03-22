@@ -366,6 +366,22 @@ Root cause: `PaperTrader._load_positions()` replayed the JSONL to restore `posit
 
 All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. News integration active: `NEWS_BOOST` tier elevates signals with matching recent RSS news. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). Closed trade history now replayed from JSONL on startup. 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.
 
+### Entry price ceiling filter (2026-03-21)
+
+New filter in `signals.py` to reject entries with insufficient upside headroom.
+
+- `_MAX_ENTRY_YES = float(os.getenv("MAX_ENTRY_YES", "0.90"))` — module-level constant
+- `_check_entry_ceiling(yes_price, signal_type)` — new method on `SignalEngine`:
+  - YES at `yes_price > 0.90` → rejected (`"too rich for YES"`)
+  - NO at `yes_price < 0.10` (i.e. no_price > 0.90) → rejected (`"too low for NO"`)
+  - Called in `evaluate()` after `_direction()` resolves the signal type
+- `.env`: `STOP_LOSS_THRESHOLD=0.05`, `MAX_ENTRY_YES=0.90` added locally
+- 3 new tests in `TestEntryCeiling`: YES above ceiling rejected, NO below floor rejected, boundary at 0.90 accepted
+
+**Railway action required:** Set `STOP_LOSS_THRESHOLD=0.05` and `MAX_ENTRY_YES=0.90` in the Railway dashboard → polymarket-bot service → Variables. The `.env` file only applies locally.
+
+87/87 tests passing.
+
 ---
 
 ## Previous Audits (newest first)
