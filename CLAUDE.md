@@ -194,4 +194,10 @@ See `AUDIT.md` for the full prioritized issue list. All YELLOW and G1/G2/G4/G5 i
   - **Architecture** — reflect any data flow or module-boundary changes
   - **Known open issues** — keep in sync with `AUDIT.md` YELLOW items that affect daily work
   - **Any new patterns or constraints** discovered during the work (e.g. API quirks, ordering requirements)
-- Every commit therefore touches at minimum: `CLAUDE.md`, `README.md`, `AUDIT.md`, plus the actual code changes
+- After every commit, update `CONTEXT.md` as well. Specifically:
+  - **Current State** — update date, trade counts, win/loss if known
+  - **What's Working** — add any newly working features
+  - **Known Issues** — sync with AUDIT.md
+  - **Immediate Next Steps** — update to reflect what was just done and what's next
+  - **Key Decisions Made** — add any new architectural decisions with rationale
+- Every commit therefore touches at minimum: `CLAUDE.md`, `README.md`, `AUDIT.md`, `CONTEXT.md`, plus the actual code changes
