@@ -19,8 +19,9 @@ data to validate the signal engine before risking real money.
 
 - **Bot status:** Running on Railway 24/7, paper trading
 - **Trade size:** $1.00 per trade (flat mode, data-collection phase)
-- **Trades taken:** ~91 JSONL lines on Railway (`/data/paper_trades.jsonl`), ~44 closed
-- **Win/loss/rate:** Unknown locally — live data on Railway `/data/` volume only
+- **Active since:** Mar 16, 2026
+- **Trades taken:** 91 total JSONL lines, 45 closed
+- **Win/loss/rate:** 71.1% (32W / 13L)
 - **Dashboard:** https://robust-hope-production-9dbe.up.railway.app
 - **GitHub:** https://github.com/yashdeeptehlan/polymarket-bot
 - **Test suite:** 84/84 passing
