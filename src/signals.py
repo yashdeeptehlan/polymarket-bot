@@ -492,6 +492,11 @@ class SignalEngine:
         if s.signal_type == SignalType.YES and s.price_vs_target is None:
             return False
 
+        # Block CRYPTO YES — crypto price volatility gaps through stop-loss faster
+        # than the 5-minute position check can fire. No edge on YES side for crypto.
+        if s.signal_type == SignalType.YES and s.category == "CRYPTO":
+            return False
+
         if s.signal_type != SignalType.NO:
             return True
         if s.market_price < _EV_NO_MIN_PRICE:

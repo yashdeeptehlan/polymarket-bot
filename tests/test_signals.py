@@ -366,6 +366,26 @@ class TestEVFilter:
         )
         assert SignalEngine._passes_ev_filter(sig) is True
 
+    def test_crypto_yes_blocked(self):
+        sig = make_signal(
+            signal_type=SignalType.YES,
+            confidence=Confidence.HIGH,
+            market_price=0.60,
+            price_vs_target=0.20,
+        )
+        sig.category = "CRYPTO"
+        assert SignalEngine._passes_ev_filter(sig) is False
+
+    def test_macro_yes_with_pvt_passes(self):
+        sig = make_signal(
+            signal_type=SignalType.YES,
+            confidence=Confidence.HIGH,
+            market_price=0.60,
+            price_vs_target=0.20,
+        )
+        sig.category = "MACRO"
+        assert SignalEngine._passes_ev_filter(sig) is True
+
     def test_boundary_price_exactly_at_threshold(self):
         # NO at exactly 0.85 — at threshold, filter applies
         sig = make_signal(
