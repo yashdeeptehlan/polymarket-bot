@@ -10,14 +10,14 @@
 An async Python bot that scans all ~38,000 Polymarket prediction markets every 30 minutes,
 scores them by confidence (using live spot prices + RSS news), and paper-trades HIGH and
 NEWS_BOOST signals at $1/trade. A React dashboard shows live signals, open positions,
-trade history, and bot status. Running 24/7 on Railway. Not yet live trading — collecting
-data to validate the signal engine before risking real money.
+trade history, and bot status. Running 24/7 on Oracle Cloud free tier (docker-compose + Caddy).
+Not yet live trading — collecting data to validate the signal engine before risking real money.
 
 ---
 
-## Current State (updated 2026-03-21)
+## Current State (updated 2026-03-25)
 
-- **Bot status:** Running on Railway 24/7, paper trading
+- **Bot status:** Running on Oracle Cloud free tier, paper trading (migrated from Railway)
 - **Trade size:** $1.00 per trade (flat mode, data-collection phase)
 - **Active since:** Mar 16, 2026
 - **Trades taken:** 91 total JSONL lines, 45 closed
@@ -30,7 +30,7 @@ data to validate the signal engine before risking real money.
 
 ## Architecture
 
-Two-speed async pipeline (single process, one Railway service for bot + one for API/frontend):
+Two-speed async pipeline. Deployed as four Docker containers on Oracle Cloud free tier:
 
 ```
 Every 30 min (full cycle):
@@ -58,11 +58,16 @@ Every 5 min (position check):
 | MEDIUM | 3 | Confirmed, spot 5–15% from target |
 | LOW | 4 | Confirmed, spot < 5% from target |
 
-**Railway services:**
-- `polymarket-bot` — bot process + internal HTTP server on port 8001; `/data` volume
-- `robust-hope` — FastAPI (`src/api.py`) + React frontend (nginx); no volume, reads from bot via `BOT_INTERNAL_URL`
+**Docker Compose services (Oracle Cloud):**
+- `bot` — `python -m src.bot`; mounts `app_data` volume at `/data` (read-write)
+- `api` — `uvicorn src.api:app`; mounts `app_data` at `/data` (read-only); reads JSONL + SQLite directly
+- `frontend` — nginx serving React SPA; proxied by Caddy
+- `caddy` — Caddy 2 reverse proxy; handles TLS; exposes ports 80 + 443
 
-**Key data files (on Railway `/data/` volume, falls back to `logs/` locally):**
+**No `BOT_INTERNAL_URL` needed:** bot and api share the `app_data` named volume, so api reads
+`paper_trades.jsonl`, `bot.db`, `signal_history.jsonl` directly from `/data`.
+
+**Key data files (Docker `app_data` named volume at `/data`, falls back to `logs/` locally):**
 - `paper_trades.jsonl` — append-only trade log; replayed on startup to restore state
 - `session.json` — daily loss limit P&L, persists across restarts
 - `signal_history.jsonl` — per-cycle signal snapshots (last 1000 lines)
@@ -79,10 +84,10 @@ Every 5 min (position check):
 | $1/trade flat sizing | Data collection phase — want volume of trades, not optimal sizing |
 | No re-entry guard | Removed 2026-03-21; was blocking valid repeated signals |
 | No per-cycle trade cap | Removed; bot takes every HIGH/NEWS_BOOST signal it finds |
-| 0.2s inter-page delay + heartbeat every 25 pages | Railway TCP idle timeout was killing scan at page ~100 |
-| `Connection: keep-alive` header on scanner session | Reduces Railway TCP connection drops mid-scan |
+| 0.2s inter-page delay + heartbeat every 25 pages | TCP idle timeout was killing scan at page ~100 |
+| `Connection: keep-alive` header on scanner session | Reduces TCP connection drops mid-scan |
 | CoinGecko 429 → wait 60s + retry + stale cache | CoinGecko rate-limits free tier; dashboard was showing "—" for all crypto prices |
-| Bot internal HTTP server port 8001 | Railway free tier has no shared filesystem between services |
+| Shared `app_data` Docker volume (not BOT_INTERNAL_URL) | Oracle Cloud single VM — api reads files directly, no network hop needed |
 | SQLite state store (`bot.db`) | API can serve last-known state immediately on cold start before cycle 1 |
 | `_load_positions()` rebuilds `closed_trades` | Was always empty on startup — Trade History panel showed 0 after every restart |
 | Portfolio snapshot from JSONL (not SQLite) at startup | SQLite only had last cycle's snapshot; JSONL has complete history |
@@ -96,18 +101,20 @@ Every 5 min (position check):
 
 ## What's Working
 
-- Full 385-page scan completes on Railway without TCP timeout
+- Full 385-page scan completes without TCP timeout
 - Signal engine: CONFLICT / NEWS_BOOST / HIGH / MEDIUM / LOW tiers all firing
 - News matching from 5 RSS feeds, NEWS_BOOST elevates qualifying signals
 - SHORT_TERM labeling (`⚡ SHORT` badge) for markets resolving ≤7 days
+- EV filter: blocks unvalidated YES (no spot price), CRYPTO YES, and marginal high-priced NO
+- Entry ceiling: `MAX_ENTRY_YES=0.90` blocks YES >0.90 and NO where yes_price <0.10
 - Paper trading: every HIGH and NEWS_BOOST signal taken, $1/trade
 - Auto-close: YES ≥0.95 and NO ≤0.05 resolved automatically each cycle
-- Stop-loss: configurable threshold (default 10%) closes losing positions
+- Stop-loss: 5% threshold (`STOP_LOSS_THRESHOLD=0.05`)
 - Dashboard: live ticker bar (BTC/ETH/SOL/XRP/HYPE/Gold/Silver), 4 panels, mobile layout
-- Trade history: 44 closed trades survive Railway restarts (JSONL replay on startup)
+- Trade history: closed trades survive restarts (JSONL replay on startup)
 - Telegram alerts: CONFLICT, NEWS_BOOST, HIGH signals + trade events + cycle summaries
 - CoinGecko 429 backoff: waits 60s, retries once, falls back to stale cache
-- Railway private networking: bot → API via `BOT_INTERNAL_URL` (no shared filesystem)
+- Docker Compose on Oracle Cloud: shared `app_data` volume replaces Railway private networking
 
 ---
 
@@ -117,16 +124,16 @@ Every 5 min (position check):
 - **No fee model:** Polymarket fees not deducted from paper P&L. Relevant when markets < 15 min (higher fee impact). Implement before going live.
 - **Yahoo Finance commodity prices** can fail outside US market hours. Set `DISABLE_YAHOO_COMMODITIES=true` if gold/silver errors appear in logs.
 - **No backtesting:** Signal quality is being validated forward-only via paper trading. Vishal's RL idea (see roadmap) needs 200+ resolved trades first.
-- **Win/loss data only on Railway** — local `logs/paper_trades.jsonl` is always empty since bot runs remotely. Use `GET /api/portfolio` or Railway logs for real stats.
+- **Win/loss data only on Oracle server** — local `logs/paper_trades.jsonl` is empty since bot runs remotely. Use `GET /api/portfolio` or `docker compose exec bot python -m src.backcheck` for real stats.
 
 ---
 
 ## Immediate Next Steps
 
-- Monitor Railway logs to confirm scan now completes all 385 pages (after keepalive fixes)
-- Monitor CoinGecko 429 backoff in Railway API logs — look for "using cached prices" messages
+- Complete Oracle Cloud migration: `docker compose up -d`, confirm all 4 containers healthy
+- Point domain (or use bare IP) at Oracle server; swap Caddyfile `:80` to domain for auto-HTTPS
 - Let paper trades accumulate to ~200 resolved for meaningful win-rate data
-- Watch for any remaining TCP drop issues in scanner logs
+- Monitor CoinGecko 429 backoff — look for "using cached prices" in api container logs
 
 ---
 
@@ -142,7 +149,7 @@ Every 5 min (position check):
 
 **Phase 5 — RL on trade outcomes (Vishal's idea):** After 200+ resolved trades, train a reward model on signal features vs actual outcomes. Replace or augment confidence tiers with learned scoring.
 
-**Oracle Cloud migration:** When Railway free tier hits $2 credit limit, migrate bot to Oracle Cloud free tier (2 OCPUs, 12 GB RAM, always-free). Docker Compose config already exists.
+**Oracle Cloud (current):** Migrated from Railway. Single VM (2 OCPUs, 12 GB RAM, always-free). Four Docker containers: bot + api + frontend + Caddy. Shared `app_data` named volume. Auto-HTTPS via Caddy once a domain is pointed at the server.
 
 ---
 
@@ -172,9 +179,10 @@ Every 5 min (position check):
 | Notifications | python-telegram-bot (async, no-op if tokens unset) |
 | Logging | loguru (rotating, 10 MB / 7 days) |
 | Config | python-dotenv (.env file) |
-| Testing | pytest, 84 unit tests, all network mocked |
-| Deployment | Railway (2 services: bot + API/frontend) |
-| Container | Docker + docker-compose (local/self-hosted alternative) |
+| Testing | pytest, 91 unit tests, all network mocked |
+| Deployment | Oracle Cloud free tier (2 OCPUs, 12 GB RAM), docker-compose, 4 containers |
+| Reverse proxy | Caddy 2 (auto-HTTPS via Let's Encrypt when domain is set) |
+| Container | Docker + docker-compose |
 | Live trading (stub) | py-clob-client (Polymarket CLOB API) |
 
 ---
@@ -183,10 +191,11 @@ Every 5 min (position check):
 
 - **All `os.getenv()` calls must be inside `__init__()`**, not at module level. `load_dotenv()` runs in `bot.main()` — module-level reads silently ignore `.env`. Exception: `api.py` calls `load_dotenv()` at import.
 - **`PAPER_TRADE=true` = paper trading active. `false` = observe only (no trades).** Not to be confused with live trading (separate `LIVE_TRADE` flag).
-- **Railway volume** is at `/data` on the bot service only. The API service (`robust-hope`) has no volume — it reads everything via `BOT_INTERNAL_URL`.
-- **`get_data_dir()`** returns `/data` if writable (Railway), else `logs/` (local). All persistent file paths must go through this.
+- **Docker volume:** `app_data` named volume mounted at `/data` in both `bot` (rw) and `api` (ro). `get_data_dir()` returns `/data` when it exists and is writable, else `logs/` for local dev.
+- **No BOT_INTERNAL_URL on Oracle:** api reads files directly from the shared volume. `BOT_INTERNAL_URL` only needed if running bot and api on separate machines/VMs with no shared volume.
+- **Caddy HTTPS:** to enable, replace `:80` in `Caddyfile` with your domain. Caddy auto-provisions Let's Encrypt cert. Run `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`.
 - **Frontend dist/ is committed** — after any frontend change, run `cd frontend && npm run build` and commit the new `dist/` files.
 - **Commit rules:** every commit touches `CLAUDE.md` + `README.md` + `AUDIT.md` + `CONTEXT.md` + actual code changes. No `Co-Authored-By:` lines.
-- **Test suite takes ~3 minutes** due to venv import overhead. All 84 tests are unit tests with no network calls.
+- **Test suite ~3 min** due to venv import overhead. 91 unit tests, no network calls.
 - **CoinGecko rate limit:** free tier gets ~10-30 req/min. Bot makes 1 batch call per cycle. Dashboard ticker makes 1 call per `/api/prices` request (cached 60s server-side).
 - **Polymarket scale:** ~385 pages, ~38,572 total markets, ~20,786 with liquidity ≥ $500.

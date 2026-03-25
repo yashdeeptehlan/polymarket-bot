@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**Handoff (2026-03-25):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 91 tests passing. Health: GREEN. News integration: `NEWS_BOOST` tier. SHORT_TERM labeling with `⚡ SHORT` badge. Scanner keepalive: 200ms inter-page delay + heartbeat every 25 pages + `Connection: keep-alive` header. CoinGecko 429: wait 60s + retry once + stale cache fallback. Trade history: `_load_positions()` now rebuilds `closed_trades` from JSONL; bot startup snapshots portfolio before first request. Trade loop: re-entry guard removed; only duplicate guard + daily-loss halt remain. Entry ceiling: `MAX_ENTRY_YES=0.90` blocks YES >0.90 and NO where yes_price <0.10. `STOP_LOSS_THRESHOLD=0.05`. Polymarket now ~385 pages / 38k markets. See `AUDIT.md`.
+**Handoff (2026-03-25):** All RED/YELLOW/G1/G2/G4/G5 done; G6 structure in place; 91 tests passing. Health: GREEN. News integration: `NEWS_BOOST` tier. SHORT_TERM labeling with `⚡ SHORT` badge. Scanner keepalive: 200ms inter-page delay + heartbeat every 25 pages + `Connection: keep-alive` header. CoinGecko 429: wait 60s + retry once + stale cache fallback. Trade history: `_load_positions()` now rebuilds `closed_trades` from JSONL; bot startup snapshots portfolio before first request. Trade loop: re-entry guard removed; only duplicate guard + daily-loss halt remain. Entry ceiling: `MAX_ENTRY_YES=0.90` blocks YES >0.90 and NO where yes_price <0.10. `STOP_LOSS_THRESHOLD=0.05`. **Oracle Cloud migration:** `Dockerfile` + `docker-compose.yml` (bot/api/frontend/caddy) + `Caddyfile`; shared `app_data` volume at `/data`; no `BOT_INTERNAL_URL` needed. Polymarket now ~385 pages / 38k markets. See `AUDIT.md`.
 
 ## Commands
 

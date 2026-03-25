@@ -115,7 +115,7 @@ python -m pytest tests/ -v
 
 The dashboard shows the last cycle’s signals, open positions, balance, and bot status.
 
-**Railway deployment (recommended):** The bot exposes a lightweight HTTP server on port 8001. Set `BOT_INTERNAL_URL=http://<bot-service>.railway.internal:8001` in the API service’s Railway variables. The API proxies directly from the bot’s live state — no shared filesystem needed. State also persists to SQLite (`/data/bot.db` if a volume is mounted, `logs/bot.db` otherwise) so restarts don’t lose the last known state.
+**Oracle Cloud (recommended):** Run `docker compose up -d` on the server. Four containers (bot, api, frontend, caddy) share an `app_data` named volume at `/data` — no `BOT_INTERNAL_URL` needed. Caddy handles reverse proxying; swap `:80` to a domain in `Caddyfile` for auto-HTTPS via Let’s Encrypt.
 
 **Local / Docker:** When `BOT_INTERNAL_URL` is unset the API falls back to reading log files the bot writes (`signal_history.jsonl`, `paper_trades.jsonl`). It also runs its own background scan (30-min TTL) so it works standalone without the bot running.
 
@@ -142,13 +142,17 @@ Open [http://localhost:3000](http://localhost:3000). The frontend proxies `/api`
 - **Status bar** — glowing green dot when bot is running.
 - **Mobile responsive** — ticker bar wraps to 2 rows, stat cards stack to 2-column grid, tables scroll horizontally at ≤768px.
 
-**Deploy with Docker (one command):**
+**Deploy with Docker Compose (Oracle Cloud):**
 
 ```bash
+# On the Oracle Cloud VM (copy .env first):
 docker compose up -d
+
+# Enable auto-HTTPS: replace :80 with your domain in Caddyfile, then:
+docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
 ```
 
-Then open [http://localhost:3000](http://localhost:3000) for the dashboard. The compose stack runs the bot, API, and frontend (nginx); the API and bot share a `logs` volume.
+The compose stack runs four containers (bot + api + frontend + caddy). The bot and api share the `app_data` named volume at `/data` — no `BOT_INTERNAL_URL` needed.
 
 ## Configuration
 

@@ -1,0 +1,56 @@
+version: "3.9"
+
+# Named volume shared between bot (rw) and api (ro).
+# On Oracle Cloud this volume persists across container restarts.
+# Both services mount it at /data — get_data_dir() returns /data.
+volumes:
+  app_data:
+  caddy_data:    # Caddy TLS certificates + ACME state
+  caddy_config:  # Caddy runtime config cache
+
+services:
+
+  # ── Bot ───────────────────────────────────────────────────────────────────
+  bot:
+    build: .
+    command: python -m src.bot
+    volumes:
+      - app_data:/data
+      - ./.env:/app/.env:ro
+    env_file: .env
+    restart: unless-stopped
+
+  # ── API ───────────────────────────────────────────────────────────────────
+  api:
+    build: .
+    command: uvicorn src.api:app --host 0.0.0.0 --port 8000
+    volumes:
+      - app_data:/data:ro   # read-only: api reads JSONL + SQLite, never writes
+      - ./.env:/app/.env:ro
+    env_file: .env
+    restart: unless-stopped
+    depends_on:
+      - bot
+
+  # ── Frontend ──────────────────────────────────────────────────────────────
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - api
+
+  # ── Caddy (reverse proxy + auto-HTTPS) ────────────────────────────────────
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"   # HTTP/3 QUIC
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    depends_on:
+      - api
+      - frontend

@@ -1,0 +1,20 @@
+# Polymarket Bot — Caddy reverse proxy
+#
+# IP-only access (no TLS). To enable auto-HTTPS via Let's Encrypt:
+#   1. Point a domain A record at this server's public IP
+#   2. Replace `:80` below with your domain, e.g.: polymarket.example.com
+#   3. Remove the tls internal / tls off line if present
+#   4. Run: docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+
+:80 {
+    # API backend — strip /api prefix before forwarding to FastAPI
+    handle /api/* {
+        uri strip_prefix /api
+        reverse_proxy api:8000
+    }
+
+    # React frontend — all other routes
+    handle {
+        reverse_proxy frontend:80
+    }
+}

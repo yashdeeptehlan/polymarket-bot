@@ -392,6 +392,26 @@ New filter in `signals.py` to reject entries with insufficient upside headroom.
 
 ---
 
+### 2026-03-25 — Oracle Cloud Migration + EV Filter Enhancements
+
+**EV filter hardening (cb7d5d5, 9cdc99e):**
+- YES signals with no spot price validation (`price_vs_target is None`) → blocked
+- YES signals on CRYPTO category markets → blocked (no reliable spot price edge)
+- 4 new tests; 91/91 passing
+
+**Oracle Cloud migration (docker-compose + Caddy):**
+- Added root `Dockerfile` (Python 3.11-slim, no CMD, creates `/data`)
+- Rewrote `docker-compose.yml` — 4 services: bot (rw), api (ro), frontend (nginx), caddy
+- `app_data` + `caddy_data` + `caddy_config` named volumes; only Caddy exposes ports 80/443
+- New `Caddyfile` — `:80` reverse proxy; `/api/*` → `api:8000`; everything else → `frontend:80`; swap `:80` to domain for auto-HTTPS
+- `src/paths.py` — logic unchanged, comments updated from Railway to Oracle/Docker
+- `BOT_INTERNAL_URL` no longer needed on Oracle (shared `app_data` volume replaces private networking)
+- `.env.example` updated: `BOT_INTERNAL_URL` section clarified as Railway-only; `SCAN_PAGE_DELAY=0.2`; `COINGECKO_RETRY_DELAY=60`
+
+**Health: GREEN** — 91/91 tests, all features working, Oracle deployment ready.
+
+---
+
 ## Previous Audits (newest first)
 
 ### 2026-03-14 — Initial Comprehensive Audit

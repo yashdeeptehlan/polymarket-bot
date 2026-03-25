@@ -3,13 +3,16 @@ paths.py
 
 Resolves the persistent data directory at runtime:
 
-  /data/   — when a Railway volume is mounted (exists + writable)
+  /data/   — Docker named volume mount (Oracle Cloud, docker-compose)
   logs/    — local dev fallback (created if absent)
 
 Import get_data_dir() anywhere a persistent file path is needed so that
 all state files (paper_trades.jsonl, session.json, signal_history.jsonl,
-bot.db, portfolio_report.txt) land in the same volume on Railway instead
-of the ephemeral container filesystem.
+bot.db, portfolio_report.txt) land in the same volume across restarts.
+
+In docker-compose.yml the `app_data` named volume is mounted at /data in
+both the bot (rw) and api (ro) containers, so both services resolve the
+same files without any network hop.
 """
 
 import os
@@ -18,13 +21,12 @@ from pathlib import Path
 
 def get_data_dir() -> Path:
     """
-    Returns /data if a Railway persistent volume is mounted there,
-    otherwise falls back to logs/ in the working directory.
+    Returns /data if it exists and is writable (Docker volume mount),
+    otherwise falls back to logs/ in the working directory (local dev).
 
-    The check is: directory exists AND is writable.  This means:
-    - Local dev without /data: uses logs/ as before.
-    - Railway with volume at /data: uses /data.
-    - Railway without volume: /data doesn't exist → uses logs/.
+    The check is: directory exists AND is writable.
+    - Docker (Oracle / any compose deployment): /data volume → /data
+    - Local dev without /data: creates and returns logs/
     """
     data_dir = Path("/data")
     if data_dir.exists() and os.access(data_dir, os.W_OK):
