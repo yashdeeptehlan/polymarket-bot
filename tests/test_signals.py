@@ -336,11 +336,33 @@ class TestEVFilter:
         )
         assert SignalEngine._passes_ev_filter(sig) is True
 
-    def test_yes_signal_never_filtered(self):
+    def test_yes_signal_with_pvt_passes(self):
+        # YES with spot validation — should pass
         sig = make_signal(
             signal_type=SignalType.YES,
             confidence=Confidence.LOW,
-            market_price=0.90,
+            market_price=0.60,
+            price_vs_target=0.20,
+        )
+        assert SignalEngine._passes_ev_filter(sig) is True
+
+    def test_yes_signal_no_pvt_blocked(self):
+        # YES with no spot price → no real-world validation → blocked
+        sig = make_signal(
+            signal_type=SignalType.YES,
+            confidence=Confidence.HIGH,
+            market_price=0.60,
+            price_vs_target=None,
+        )
+        assert SignalEngine._passes_ev_filter(sig) is False
+
+    def test_no_low_price_no_pvt_still_passes(self):
+        # NO at 0.70 (below _EV_NO_MIN_PRICE=0.85) with no pvt → still passes
+        sig = make_signal(
+            signal_type=SignalType.NO,
+            confidence=Confidence.LOW,
+            market_price=0.70,
+            price_vs_target=None,
         )
         assert SignalEngine._passes_ev_filter(sig) is True
 

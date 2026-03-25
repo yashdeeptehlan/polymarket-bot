@@ -486,8 +486,12 @@ class SignalEngine:
         A NO at 0.95 only returns ~5% if correct — barely worth the risk.
         Filter: NO at >= _EV_NO_MIN_PRICE requires confidence == HIGH
                 AND |price_vs_target| > _EV_MIN_PVT (spot clearly far from target).
-        YES signals and low-priced NOs are not subject to this filter.
+        YES signals with no spot price are also blocked — no real-world validation means no edge.
         """
+        # Block YES signals with no spot price — no real-world validation means no edge
+        if s.signal_type == SignalType.YES and s.price_vs_target is None:
+            return False
+
         if s.signal_type != SignalType.NO:
             return True
         if s.market_price < _EV_NO_MIN_PRICE:

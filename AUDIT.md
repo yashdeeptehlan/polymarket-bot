@@ -362,6 +362,10 @@ Root cause: `PaperTrader._load_positions()` replayed the JSONL to restore `posit
 
 84/84 tests passing.
 
+### Block unvalidated YES signals in EV filter (2026-03-25)
+
+`_passes_ev_filter()` now returns `False` for YES signals where `price_vs_target is None` — no spot price found means no real-world validation and no edge. Previously YES signals always passed the EV filter regardless. NOs below `_EV_NO_MIN_PRICE=0.85` still pass even without `price_vs_target` (existing behavior preserved). Updated one existing test (`test_yes_signal_never_filtered` → `test_yes_signal_with_pvt_passes`), added two new tests. 89/89 passing.
+
 ### Health: 🟢 GREEN (paper trading)
 
 All RED and YELLOW items addressed. G1/G2/G5 fixed. Confidence-weighted position sizing available via `SIGNAL_SIZING=confidence`. News integration active: `NEWS_BOOST` tier elevates signals with matching recent RSS news. Dashboard is a full trading terminal UI with live ticker, P&L columns, ENDS column, Trades Taken split, mobile layout, and visual confidence indicators. Bot internal HTTP server enables Railway private networking. SQLite state store survives restarts. Persistent files route to `/data` (Railway volume) or `logs/` (local). Closed trade history now replayed from JSONL on startup. 84/84 tests passing. Not for real money; safe for extended paper trading and dashboard use.

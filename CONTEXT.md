@@ -24,7 +24,7 @@ data to validate the signal engine before risking real money.
 - **Win/loss/rate:** 71.1% (32W / 13L)
 - **Dashboard:** https://robust-hope-production-9dbe.up.railway.app
 - **GitHub:** https://github.com/yashdeeptehlan/polymarket-bot
-- **Test suite:** 87/87 passing
+- **Test suite:** 89/89 passing
 
 ---
 
