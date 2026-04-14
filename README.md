@@ -182,6 +182,7 @@ All settings via `.env` (read after startup — overrides apply correctly):
 | `NEWS_BOOST_MAX_AGE_MINUTES` | `15` | News must be this fresh to trigger NEWS_BOOST |
 | `NEWS_MAX_AGE_MINUTES` | `120` | Oldest news item age used for matching at all |
 | `NEWS_FETCH_TIMEOUT` | `10` | Per-feed HTTP timeout in seconds |
+| `BLOCKED_CATEGORIES` | `POLITICS,OTHER` | Never trade signals in these categories — no spot-price edge; comma-separated |
 | `DISABLE_YAHOO_COMMODITIES` | — | Set to `true` to skip gold/silver prices (Yahoo API can fail outside market hours) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 

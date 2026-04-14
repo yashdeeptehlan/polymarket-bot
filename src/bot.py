@@ -132,7 +132,12 @@ class Bot:
         self._position_check_interval  = int(os.getenv("POSITION_CHECK_INTERVAL_MINUTES", 5))
         self._paper_mode               = os.getenv("PAPER_TRADE", "true").lower() == "true"
         self._live_mode                = os.getenv("LIVE_TRADE", "false").lower() == "true"
-        self._stop_loss_threshold      = float(os.getenv("STOP_LOSS_THRESHOLD", "0.10"))
+        self._stop_loss_threshold      = float(os.getenv("STOP_LOSS_THRESHOLD", "0.25"))
+        self._blocked_categories       = {
+            c.strip().upper()
+            for c in os.getenv("BLOCKED_CATEGORIES", "POLITICS,OTHER").split(",")
+            if c.strip()
+        }
         self._averaging_down_enabled   = os.getenv("AVERAGING_DOWN", "false").lower() == "true"
         self.scanner         = MarketScanner()
         self.signal_engine   = SignalEngine()
@@ -462,6 +467,9 @@ class Bot:
                 if self.trader.halted:
                     break
                 if sig.confidence not in (Confidence.HIGH, Confidence.NEWS_BOOST):
+                    continue
+                if sig.category in self._blocked_categories:
+                    logger.debug(f"[Bot] Skipping {sig.market_id} — category {sig.category} blocked")
                     continue
                 if sig.market_id in self.trader.positions:
                     # Position already open: allow only if averaging down is enabled

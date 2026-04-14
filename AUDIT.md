@@ -412,6 +412,28 @@ New filter in `signals.py` to reject entries with insufficient upside headroom.
 
 ---
 
+### 2026-04-14 — Win Rate Diagnosis + Signal Quality Fixes
+
+**Root cause analysis of 36.8% win rate (93W/154L/253 closed, -$7.988):**
+
+| Cause | Impact |
+|-------|--------|
+| Stop loss 5pp threshold triggered by routine noise | 154 stops = -$17.325 |
+| POLITICS/OTHER traded with no spot-price edge | 122 trades, 17-29% win rate, -$5.59 |
+| NEWS_BOOST applied to unvalidated MEDIUM signals | Boosted random geopolitical signals into trades |
+
+When held to resolution, win rate is **93.9% (93/99)**. The stop loss was destroying profitable positions.
+
+**Fixes applied:**
+1. **Stop loss 5% → 25%** (`STOP_LOSS_THRESHOLD` default `0.10` → `0.25`; `.env` `0.05` → `0.25`)
+2. **Block POLITICS/OTHER** — new `BLOCKED_CATEGORIES=POLITICS,OTHER` env var; trade loop skips these categories
+3. **NEWS_BOOST requires spot data** — `price_vs_target is not None` guard added before boost in `evaluate_all()`
+4. **6 new tests** (TestBlockedCategories × 4, TestNewsBoostRequiresPvt × 2)
+
+**97/97 tests passing. Health: GREEN**
+
+---
+
 ## Previous Audits (newest first)
 
 ### 2026-03-14 — Initial Comprehensive Audit

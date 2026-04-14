@@ -621,7 +621,7 @@ class SignalEngine:
         if news_items:
             from .news_fetcher import match_news_to_signal
             for s in top:
-                if s.confidence in (Confidence.HIGH, Confidence.MEDIUM, Confidence.LOW):
+                if s.confidence in (Confidence.HIGH, Confidence.MEDIUM, Confidence.LOW) and s.price_vs_target is not None:
                     matches = match_news_to_signal(s, news_items)
                     if matches and matches[0].age_minutes() <= _boost_max_age:
                         best = matches[0]

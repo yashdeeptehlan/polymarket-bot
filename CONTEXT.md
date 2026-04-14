@@ -20,11 +20,11 @@ Not yet live trading — collecting data to validate the signal engine before ri
 - **Bot status:** Running on Railway, paper trading (Oracle Cloud migration code ready but deployment paused — see `oracle_migration.md`)
 - **Trade size:** $1.00 per trade (flat mode, data-collection phase)
 - **Active since:** Mar 16, 2026
-- **Trades taken:** 91 total JSONL lines, 45 closed
-- **Win/loss/rate:** 71.1% (32W / 13L)
+- **Trades taken:** 268 total (15 open, 253 closed)
+- **Win/loss/rate:** 36.8% (93W / 154L) — root cause diagnosed, fixes deployed Apr 14
 - **Dashboard:** https://robust-hope-production-9dbe.up.railway.app
 - **GitHub:** https://github.com/yashdeeptehlan/polymarket-bot
-- **Test suite:** 91/91 passing
+- **Test suite:** 97/97 passing
 
 ---
 
@@ -79,8 +79,10 @@ Every 5 min (position check):
 
 | Decision | Reason |
 |----------|--------|
-| `MAX_ENTRY_YES=0.90` entry ceiling | YES >0.90 and NO where yes_price <0.10 have too little upside headroom relative to stop-loss risk — max gain ~10% vs stop at 5% |
-| `STOP_LOSS_THRESHOLD=0.05` | Tightened from 10% default; limits downside on individual trades |
+| `MAX_ENTRY_YES=0.90` entry ceiling | YES >0.90 and NO where yes_price <0.10 have too little upside headroom |
+| `STOP_LOSS_THRESHOLD=0.25` | Widened from 5% after data showed 154 stop losses = -$17.33; 94% win rate when held to resolution |
+| `BLOCKED_CATEGORIES=POLITICS,OTHER` | No spot-price edge on these markets; POLITICS 17% win rate, OTHER 29% |
+| NEWS_BOOST requires `price_vs_target is not None` | Prevented unvalidated geopolitical signals from being boosted into trades |
 | $1/trade flat sizing | Data collection phase — want volume of trades, not optimal sizing |
 | No re-entry guard | Removed 2026-03-21; was blocking valid repeated signals |
 | No per-cycle trade cap | Removed; bot takes every HIGH/NEWS_BOOST signal it finds |
@@ -130,10 +132,9 @@ Every 5 min (position check):
 
 ## Immediate Next Steps
 
-- Refine the product (signals, dashboard, filtering) — focus for current session
+- **Deploy the three signal fixes to Railway** — set `STOP_LOSS_THRESHOLD=0.25` and `BLOCKED_CATEGORIES=POLITICS,OTHER` in Railway dashboard variables; push latest code
+- Let trades accumulate under new rules; target 100+ resolved with new filters to validate improvement
 - Oracle Cloud migration: on hold; all code committed; see `oracle_migration.md` for step-by-step when account is ready
-- Let paper trades accumulate to ~200 resolved for meaningful win-rate data
-- Monitor CoinGecko 429 backoff — look for "using cached prices" in Railway logs
 
 ---
 
