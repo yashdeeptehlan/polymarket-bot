@@ -17,7 +17,7 @@ Not yet live trading — collecting data to validate the signal engine before ri
 
 ## Current State (updated 2026-03-25)
 
-- **Bot status:** Running on Oracle Cloud free tier, paper trading (migrated from Railway)
+- **Bot status:** Running on Railway, paper trading (Oracle Cloud migration code ready but deployment paused — see `oracle_migration.md`)
 - **Trade size:** $1.00 per trade (flat mode, data-collection phase)
 - **Active since:** Mar 16, 2026
 - **Trades taken:** 91 total JSONL lines, 45 closed
@@ -130,10 +130,10 @@ Every 5 min (position check):
 
 ## Immediate Next Steps
 
-- Complete Oracle Cloud migration: `docker compose up -d`, confirm all 4 containers healthy
-- Point domain (or use bare IP) at Oracle server; swap Caddyfile `:80` to domain for auto-HTTPS
+- Refine the product (signals, dashboard, filtering) — focus for current session
+- Oracle Cloud migration: on hold; all code committed; see `oracle_migration.md` for step-by-step when account is ready
 - Let paper trades accumulate to ~200 resolved for meaningful win-rate data
-- Monitor CoinGecko 429 backoff — look for "using cached prices" in api container logs
+- Monitor CoinGecko 429 backoff — look for "using cached prices" in Railway logs
 
 ---
 
