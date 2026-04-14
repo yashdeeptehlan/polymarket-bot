@@ -2,8 +2,8 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install Python dependencies
-COPY requirements.txt .
+# Install Python dependencies (requirements.txt = full bot deps; requirements-api.txt = API-only subset)
+COPY requirements.txt requirements-api.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application source
